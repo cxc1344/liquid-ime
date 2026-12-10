@@ -1,0 +1,416 @@
+package io.liquidime.android.keyboard
+
+import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RenderEffect
+import android.graphics.RenderNode
+import android.graphics.RuntimeShader
+import android.graphics.Typeface
+import android.view.Choreographer
+import android.view.MotionEvent
+import android.view.View
+import io.liquidime.android.engine.PinyinCandidate
+import io.liquidime.android.physics.UnboundedSpring1D
+import io.liquidime.android.physics.UnboundedSpring2D
+import io.liquidime.android.shader.LiquidLensShader
+import kotlin.math.abs
+import kotlin.math.max
+
+/**
+ * Liquid Glass Candidate Bar (v1.1).
+ *
+ * - Displays segmented composing pinyin (e.g. `ye'tai'bo'li`) + horizontally scrollable candidates.
+ * - Right-side action zone: Clear (`✕`) when composing + Expand/Collapse (`⌄`/`⌃`) for multi-row pagination drawer.
+ * - Activates AGSL Liquid Lens capsule ONLY while touching/gliding across candidates (0 shader cost at rest).
+ */
+class CandidateBarView(context: Context) : View(context), Choreographer.FrameCallback {
+
+    interface OnCandidateListener {
+        fun onCandidateSelected(candidate: PinyinCandidate)
+        fun onCandidateHoverHaptic()
+        fun onToggleExpandCandidates()
+        fun onClearComposingRequested()
+    }
+
+    var listener: OnCandidateListener? = null
+
+    private val density = resources.displayMetrics.density
+    private var composingDisplay: String = ""
+    private var candidates: List<PinyinCandidate> = emptyList()
+    private var isExpanded = false
+
+    private val itemLefts = FloatArray(64)
+    private val itemRights = FloatArray(64)
+    private var totalContentWidth = 0f
+
+    private var scrollXOffset = 0f
+    private var maxScroll = 0f
+    private var downX = 0f
+    private var lastMoveX = 0f
+    private var isDraggingScroll = false
+    private var hoveredIndex = -1
+    private var touchX = 0f
+    private var touchY = 0f
+
+    // Right-side action buttons width
+    private val expandBtnWidth = 42f * density
+    private val clearBtnWidth = 36f * density
+
+    private val lensPos = UnboundedSpring2D(stiffness = 620f, dampingRatio = 0.68f)
+    private val lensHalfW = UnboundedSpring1D(stiffness = 520f, dampingRatio = 0.74f, initialValue = 28f * density)
+    private val lensAlpha = UnboundedSpring1D(stiffness = 520f, dampingRatio = 0.78f, initialValue = 0f)
+    private val pressGlow = UnboundedSpring1D(stiffness = 460f, dampingRatio = 0.80f, initialValue = 0f)
+
+    private val barNode = RenderNode("CandidateBarNode")
+    private val lensShader: RuntimeShader = LiquidLensShader.create()
+    private var contentDirty = true
+    private var shaderActive = false
+
+    private var frameLoopRunning = false
+    private var lastFrameNanos = 0L
+
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = 0.8f * density }
+    private val actionBgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val actionIconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        textSize = 17f * density
+        textAlign = Paint.Align.CENTER
+    }
+    private val pinyinPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        textSize = 11.5f * density
+    }
+    private val candPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+        textSize = 18.5f * density
+        textAlign = Paint.Align.CENTER
+    }
+    private val topCandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        textSize = 19f * density
+        textAlign = Paint.Align.CENTER
+    }
+    private val idlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+        textSize = 12.5f * density
+    }
+
+    private val isDarkTheme: Boolean
+        get() = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+
+    init {
+        applyThemeColors()
+    }
+
+    private fun applyThemeColors() {
+        if (isDarkTheme) {
+            bgPaint.color = Color.argb(232, 18, 20, 26)
+            actionBgPaint.color = Color.argb(242, 22, 25, 33)
+            dividerPaint.color = Color.argb(36, 255, 255, 255)
+            actionIconPaint.color = Color.argb(220, 200, 212, 232)
+            pinyinPaint.color = Color.argb(215, 130, 195, 255)
+            candPaint.color = Color.argb(235, 236, 240, 248)
+            topCandPaint.color = Color.WHITE
+            idlePaint.color = Color.argb(128, 188, 198, 214)
+        } else {
+            bgPaint.color = Color.argb(232, 232, 236, 244)
+            actionBgPaint.color = Color.argb(242, 226, 230, 240)
+            dividerPaint.color = Color.argb(30, 15, 23, 42)
+            actionIconPaint.color = Color.argb(220, 44, 54, 72)
+            pinyinPaint.color = Color.argb(230, 24, 100, 210)
+            candPaint.color = Color.argb(235, 28, 34, 46)
+            topCandPaint.color = Color.argb(250, 10, 14, 24)
+            idlePaint.color = Color.argb(135, 70, 82, 102)
+        }
+    }
+
+    fun setExpandedState(expanded: Boolean) {
+        if (isExpanded != expanded) {
+            isExpanded = expanded
+            contentDirty = true
+            invalidate()
+        }
+    }
+
+    fun setState(composing: String, list: List<PinyinCandidate>) {
+        composingDisplay = composing
+        candidates = if (list.size > 64) list.subList(0, 64) else list
+        scrollXOffset = 0f
+        hoveredIndex = -1
+        measureCandidates()
+        contentDirty = true
+        invalidate()
+    }
+
+    private fun actionZoneWidth(): Float {
+        if (candidates.isEmpty()) return 0f
+        return if (composingDisplay.isNotEmpty() && !composingDisplay.startsWith("✦")) {
+            expandBtnWidth + clearBtnWidth
+        } else {
+            expandBtnWidth
+        }
+    }
+
+    private fun measureCandidates() {
+        var cursor = 12f * density
+        val padH = 14f * density
+        for (i in candidates.indices) {
+            val paint = if (i == 0) topCandPaint else candPaint
+            val w = max(paint.measureText(candidates[i].text) + padH * 2f, 44f * density)
+            itemLefts[i] = cursor
+            itemRights[i] = cursor + w
+            cursor += w + 4f * density
+        }
+        totalContentWidth = cursor + 12f * density
+        val usableWidth = (width - actionZoneWidth()).coerceAtLeast(1f)
+        maxScroll = max(0f, totalContentWidth - usableWidth)
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), (48f * density).toInt())
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        barNode.setPosition(0, 0, w, h)
+        measureCandidates()
+        contentDirty = true
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration?) {
+        super.onConfigurationChanged(newConfig)
+        applyThemeColors()
+        contentDirty = true
+        invalidate()
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        frameLoopRunning = false
+        Choreographer.getInstance().removeFrameCallback(this)
+    }
+
+    private fun recordBar() {
+        val c = barNode.beginRecording(width, height)
+        try {
+            c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
+            c.drawLine(0f, 0f, width.toFloat(), 0f, dividerPaint)
+
+            if (composingDisplay.isEmpty() && candidates.isEmpty()) {
+                val fm = idlePaint.fontMetrics
+                val cy = height * 0.5f - (fm.ascent + fm.descent) * 0.5f
+                c.drawText("LiquidIME  ·  离线全量词库  ·  0 联网权限", 16f * density, cy, idlePaint)
+            } else {
+                val actionW = actionZoneWidth()
+                val clipRight = (width - actionW).coerceAtLeast(0f)
+
+                c.save()
+                c.clipRect(0f, 0f, clipRight, height.toFloat())
+                if (composingDisplay.isNotEmpty()) {
+                    c.drawText(composingDisplay, 14f * density, 13.5f * density, pinyinPaint)
+                }
+                val rowCenterY = if (composingDisplay.isNotEmpty()) height * 0.68f else height * 0.52f
+                for (i in candidates.indices) {
+                    val left = itemLefts[i] - scrollXOffset
+                    val right = itemRights[i] - scrollXOffset
+                    if (right < 0f || left > clipRight) continue
+                    val paint = if (i == 0) topCandPaint else candPaint
+                    val fm = paint.fontMetrics
+                    val baseline = rowCenterY - (fm.ascent + fm.descent) * 0.5f
+                    c.drawText(candidates[i].text, (left + right) * 0.5f, baseline, paint)
+                }
+                c.restore()
+
+                // Right-side fixed action zone (Clear + Expand/Collapse)
+                if (actionW > 0f) {
+                    c.drawRect(clipRight, 1f, width.toFloat(), height.toFloat(), actionBgPaint)
+                    c.drawLine(clipRight, 8f * density, clipRight, height - 8f * density, dividerPaint)
+
+                    val fm = actionIconPaint.fontMetrics
+                    val cy = height * 0.5f - (fm.ascent + fm.descent) * 0.5f
+                    if (actionW > expandBtnWidth + 1f) {
+                        val clearCx = clipRight + clearBtnWidth * 0.5f
+                        c.drawText("✕", clearCx, cy, actionIconPaint)
+                    }
+                    val expandCx = width - expandBtnWidth * 0.5f
+                    c.drawText(if (isExpanded) "⌃" else "⌄", expandCx, cy, actionIconPaint)
+                }
+            }
+        } finally {
+            barNode.endRecording()
+        }
+        contentDirty = false
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        if (width <= 0 || height <= 0) return
+        if (contentDirty) recordBar()
+
+        val alpha = lensAlpha.value.coerceIn(0f, 1f)
+        if (alpha > 0.002f) {
+            updateShaderUniforms(alpha)
+            barNode.setRenderEffect(RenderEffect.createRuntimeShaderEffect(lensShader, "backdrop"))
+            shaderActive = true
+        } else if (shaderActive) {
+            barNode.setRenderEffect(null)
+            shaderActive = false
+        }
+        canvas.drawRenderNode(barNode)
+    }
+
+    private fun updateShaderUniforms(alpha: Float) {
+        val cy = if (composingDisplay.isNotEmpty()) height * 0.66f else height * 0.52f
+        lensShader.setFloatUniform("uResolution", width.toFloat(), height.toFloat())
+        lensShader.setFloatUniform("uLensCenter", lensPos.x.value, cy)
+        lensShader.setFloatUniform("uLensHalfSize", lensHalfW.value, 16.5f * density)
+        lensShader.setFloatUniform("uSquircleExp", 4.0f)
+        lensShader.setFloatUniform("uBevelWidth", 12f * density)
+        lensShader.setFloatUniform("uLensAlpha", alpha)
+        lensShader.setFloatUniform("uStretchAxis", lensPos.axisX, lensPos.axisY)
+        lensShader.setFloatUniform("uStretch", lensPos.stretch)
+        if (candidates.isNotEmpty()) {
+            val topCenter = ((itemLefts[0] + itemRights[0]) * 0.5f) - scrollXOffset
+            val topHalfW = (itemRights[0] - itemLefts[0]) * 0.42f
+            lensShader.setFloatUniform("uMergeCenter", topCenter, cy)
+            lensShader.setFloatUniform("uMergeHalfSize", topHalfW, 14f * density)
+            lensShader.setFloatUniform("uMergeSmoothK", 16f * density)
+        } else {
+            lensShader.setFloatUniform("uMergeCenter", 0f, 0f)
+            lensShader.setFloatUniform("uMergeHalfSize", 0f, 0f)
+            lensShader.setFloatUniform("uMergeSmoothK", 0f)
+        }
+        lensShader.setFloatUniform("uTouchPos", touchX, touchY)
+        lensShader.setFloatUniform("uPressIntensity", pressGlow.value.coerceIn(0f, 1f))
+        lensShader.setFloatUniform("uRefractionPx", 14f * density)
+        lensShader.setFloatUniform("uDispersion", 0.22f)
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (candidates.isEmpty()) return false
+        val actionW = actionZoneWidth()
+        val actionLeft = width - actionW
+
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = event.x
+                lastMoveX = event.x
+                touchX = event.x
+                touchY = event.y
+                isDraggingScroll = false
+                if (event.x >= actionLeft) {
+                    hoveredIndex = -1
+                    return true
+                }
+                val idx = findCandidateAt(event.x)
+                hoveredIndex = idx
+                if (idx >= 0) {
+                    val cx = ((itemLefts[idx] + itemRights[idx]) * 0.5f) - scrollXOffset
+                    val hw = (itemRights[idx] - itemLefts[idx]) * 0.48f
+                    lensPos.snapTo(cx, height * 0.66f)
+                    lensHalfW.snapTo(hw)
+                    lensAlpha.target = 1f
+                    pressGlow.snapTo(1f)
+                    pressGlow.target = 0.35f
+                    startLoop()
+                }
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (downX >= actionLeft) return true
+                val dx = event.x - lastMoveX
+                lastMoveX = event.x
+                touchX = event.x
+                touchY = event.y
+                if (!isDraggingScroll && abs(event.x - downX) > 10f * density && maxScroll > 0f) {
+                    isDraggingScroll = true
+                }
+                if (isDraggingScroll) {
+                    scrollXOffset = (scrollXOffset - dx).coerceIn(0f, maxScroll)
+                    contentDirty = true
+                    invalidate()
+                } else if (event.x < actionLeft) {
+                    val idx = findCandidateAt(event.x)
+                    if (idx >= 0 && idx != hoveredIndex) {
+                        hoveredIndex = idx
+                        listener?.onCandidateHoverHaptic()
+                    }
+                    if (idx >= 0) {
+                        val cx = ((itemLefts[idx] + itemRights[idx]) * 0.5f) - scrollXOffset
+                        lensPos.setTarget(cx, height * 0.66f)
+                        lensHalfW.target = (itemRights[idx] - itemLefts[idx]) * 0.48f
+                        startLoop()
+                    }
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                if (downX >= actionLeft && event.x >= actionLeft) {
+                    if (event.x >= width - expandBtnWidth) {
+                        listener?.onToggleExpandCandidates()
+                    } else if (actionW > expandBtnWidth + 1f) {
+                        listener?.onClearComposingRequested()
+                    }
+                    return true
+                }
+                if (!isDraggingScroll && event.x < actionLeft) {
+                    val idx = findCandidateAt(event.x)
+                    if (idx in candidates.indices) {
+                        listener?.onCandidateSelected(candidates[idx])
+                    }
+                }
+                hoveredIndex = -1
+                lensAlpha.target = 0f
+                pressGlow.target = 0f
+                startLoop()
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                hoveredIndex = -1
+                lensAlpha.target = 0f
+                pressGlow.target = 0f
+                startLoop()
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    private fun findCandidateAt(x: Float): Int {
+        val contentX = x + scrollXOffset
+        for (i in candidates.indices) {
+            if (contentX >= itemLefts[i] && contentX <= itemRights[i]) return i
+        }
+        return -1
+    }
+
+    private fun startLoop() {
+        if (!frameLoopRunning) {
+            frameLoopRunning = true
+            lastFrameNanos = System.nanoTime()
+            Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
+
+    override fun doFrame(frameTimeNanos: Long) {
+        if (!frameLoopRunning) return
+        val dt = ((frameTimeNanos - lastFrameNanos) * 1e-9f).coerceIn(0.001f, 0.033f)
+        lastFrameNanos = frameTimeNanos
+
+        val m1 = lensPos.step(dt)
+        val m2 = lensHalfW.step(dt)
+        val m3 = lensAlpha.step(dt)
+        val m4 = pressGlow.step(dt)
+        invalidate()
+
+        if (m1 || m2 || m3 || m4) {
+            Choreographer.getInstance().postFrameCallback(this)
+        } else {
+            frameLoopRunning = false
+        }
+    }
+}

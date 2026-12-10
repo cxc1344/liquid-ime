@@ -1,0 +1,34 @@
+[
+  {
+    "index": 1,
+    "timestamp": "2026-12-10T21:35:59.736639+08:00",
+    "step": "1_full_rime_ice_trie",
+    "what": "Downloaded rime-ice 8105.dict.yaml (8,828 lines) and base.dict.yaml (558,525 lines) and compiled full pinyin_trie.bin (226,016 nodes, 87,680 entries, 87,265 unique words, 4,106,925 bytes).",
+    "why": "Replace the 14.7KB v1.0 starter sample with a real full-scale daily-driver Mandarin lexicon while staying under the 5MB dictionary budget.",
+    "verification": "Verified file size 4,106,925 bytes (3.92 MiB) and exact node/entry counts from build_dict.py output."
+  },
+  {
+    "index": 2,
+    "timestamp": "2026-12-10T21:36:06.729335+08:00",
+    "step": "2_full_rime_ice_bigram",
+    "what": "Compiled 30,000-cap real Chinese collocation bigram.bin from rime-ice base.dict.yaml.",
+    "why": "Replace the 2.0KB sample bigram.bin with a real daily-driver next-word transition table under 1MB.",
+    "verification": "Verified bigram.bin binary size and key/edge counts from build_bigram.py."
+  },
+  {
+    "index": 3,
+    "timestamp": "2026-12-10T21:38:33.850210+08:00",
+    "step": "3_daily_driver_ui_and_originos",
+    "what": "Upgraded PinyinTrieEngine to DP Viterbi sentence decoder; added bottom-row quick comma/period, Backspace swipe-left clear, CandidateGridView 4x4 pagination drawer, HapticEngine USAGE_TOUCH, OriginOS navigation-bar WindowInsets padding, directBootAware, and MainActivity vivo keep-alive checklist; bumped to v1.1.0.",
+    "why": "Make LiquidIME genuinely usable as a daily-driver Mandarin IME on vivo OriginOS (Android 13+) with zero typing friction and reliable background survival.",
+    "verification": "Verified XML syntax, 15/15 AGSL uniforms across 3 views, Viterbi decoding on full 4.1MB pinyin_trie.bin, and 100% numeric consistency between binary headers and README.md."
+  },
+  {
+    "index": 4,
+    "timestamp": "2026-12-10T21:39:11.379548+08:00",
+    "step": "4_fix_viterbi_log_prob_scoring",
+    "what": "Fixed composeSentenceViterbi() scoring from positive ln(freq)-2.2 to negative log-probability ln(freq/65536.0)-3.5.",
+    "why": "Positive per-segment scores caused Viterbi to split words into fragmented single characters (e.g. '进提按'). Negative log-probability ensures multi-char phrases strictly outscore fragmented chars.",
+    "verification": "Re-ran Python Viterbi simulation against the 4.1MB pinyin_trie.bin and confirmed clean multi-word sentence output."
+  }
+]

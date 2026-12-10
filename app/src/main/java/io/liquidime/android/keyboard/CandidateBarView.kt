@@ -6,7 +6,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RenderEffect
-import android.graphics.RenderNode
 import android.graphics.RuntimeShader
 import android.graphics.Typeface
 import android.view.Choreographer
@@ -15,16 +14,16 @@ import android.view.View
 import io.liquidime.android.engine.PinyinCandidate
 import io.liquidime.android.physics.UnboundedSpring1D
 import io.liquidime.android.physics.UnboundedSpring2D
+import io.liquidime.android.shader.LiquidGlassPrefs
 import io.liquidime.android.shader.LiquidLensShader
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 /**
- * Liquid Glass Candidate Bar (v1.1).
- *
- * - Displays segmented composing pinyin (e.g. `ye'tai'bo'li`) + horizontally scrollable candidates.
- * - Right-side action zone: Clear (`✕`) when composing + Expand/Collapse (`⌄`/`⌃`) for multi-row pagination drawer.
- * - Activates AGSL Liquid Lens capsule ONLY while touching/gliding across candidates (0 shader cost at rest).
+ * Translucent Liquid Glass Candidate Bar (v1.2).
+ * Draws directly to Canvas (zero RenderNode drop risk) and applies View.setRenderEffect
+ * ONLY during touch/glide across candidates.
  */
 class CandidateBarView(context: Context) : View(context), Choreographer.FrameCallback {
 
@@ -55,7 +54,6 @@ class CandidateBarView(context: Context) : View(context), Choreographer.FrameCal
     private var touchX = 0f
     private var touchY = 0f
 
-    // Right-side action buttons width
     private val expandBtnWidth = 42f * density
     private val clearBtnWidth = 36f * density
 
@@ -64,15 +62,14 @@ class CandidateBarView(context: Context) : View(context), Choreographer.FrameCal
     private val lensAlpha = UnboundedSpring1D(stiffness = 520f, dampingRatio = 0.78f, initialValue = 0f)
     private val pressGlow = UnboundedSpring1D(stiffness = 460f, dampingRatio = 0.80f, initialValue = 0f)
 
-    private val barNode = RenderNode("CandidateBarNode")
     private val lensShader: RuntimeShader = LiquidLensShader.create()
-    private var contentDirty = true
     private var shaderActive = false
 
     private var frameLoopRunning = false
     private var lastFrameNanos = 0L
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val topCatchlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = 0.9f * density }
     private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = 0.8f * density }
     private val actionBgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val actionIconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -104,35 +101,45 @@ class CandidateBarView(context: Context) : View(context), Choreographer.FrameCal
             Configuration.UI_MODE_NIGHT_YES
 
     init {
+        setWillNotDraw(false)
         applyThemeColors()
     }
 
+    fun refreshGlassPreferences() {
+        applyThemeColors()
+        invalidate()
+    }
+
     private fun applyThemeColors() {
+        val tint = LiquidGlassPrefs.getTint(context)
         if (isDarkTheme) {
-            bgPaint.color = Color.argb(232, 18, 20, 26)
-            actionBgPaint.color = Color.argb(242, 22, 25, 33)
-            dividerPaint.color = Color.argb(36, 255, 255, 255)
-            actionIconPaint.color = Color.argb(220, 200, 212, 232)
-            pinyinPaint.color = Color.argb(215, 130, 195, 255)
-            candPaint.color = Color.argb(235, 236, 240, 248)
+            val bgAlpha = (46 + tint * 124).roundToInt().coerceIn(40, 185)
+            bgPaint.color = Color.argb(bgAlpha, 14, 18, 28)
+            actionBgPaint.color = Color.argb((bgAlpha + 20).coerceAtMost(210), 20, 25, 38)
+            topCatchlightPaint.color = Color.argb(110, 255, 255, 255)
+            dividerPaint.color = Color.argb(46, 255, 255, 255)
+            actionIconPaint.color = Color.argb(230, 210, 222, 240)
+            pinyinPaint.color = Color.argb(225, 125, 200, 255)
+            candPaint.color = Color.argb(242, 242, 246, 252)
             topCandPaint.color = Color.WHITE
-            idlePaint.color = Color.argb(128, 188, 198, 214)
+            idlePaint.color = Color.argb(165, 210, 220, 236)
         } else {
-            bgPaint.color = Color.argb(232, 232, 236, 244)
-            actionBgPaint.color = Color.argb(242, 226, 230, 240)
-            dividerPaint.color = Color.argb(30, 15, 23, 42)
-            actionIconPaint.color = Color.argb(220, 44, 54, 72)
-            pinyinPaint.color = Color.argb(230, 24, 100, 210)
-            candPaint.color = Color.argb(235, 28, 34, 46)
-            topCandPaint.color = Color.argb(250, 10, 14, 24)
-            idlePaint.color = Color.argb(135, 70, 82, 102)
+            val bgAlpha = (64 + tint * 130).roundToInt().coerceIn(55, 205)
+            bgPaint.color = Color.argb(bgAlpha, 232, 238, 248)
+            actionBgPaint.color = Color.argb((bgAlpha + 18).coerceAtMost(220), 224, 232, 244)
+            topCatchlightPaint.color = Color.argb(215, 255, 255, 255)
+            dividerPaint.color = Color.argb(35, 15, 23, 42)
+            actionIconPaint.color = Color.argb(225, 36, 46, 66)
+            pinyinPaint.color = Color.argb(235, 20, 96, 210)
+            candPaint.color = Color.argb(240, 22, 28, 40)
+            topCandPaint.color = Color.argb(252, 8, 12, 22)
+            idlePaint.color = Color.argb(165, 55, 68, 90)
         }
     }
 
     fun setExpandedState(expanded: Boolean) {
         if (isExpanded != expanded) {
             isExpanded = expanded
-            contentDirty = true
             invalidate()
         }
     }
@@ -143,7 +150,6 @@ class CandidateBarView(context: Context) : View(context), Choreographer.FrameCal
         scrollXOffset = 0f
         hoveredIndex = -1
         measureCandidates()
-        contentDirty = true
         invalidate()
     }
 
@@ -177,15 +183,12 @@ class CandidateBarView(context: Context) : View(context), Choreographer.FrameCal
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        barNode.setPosition(0, 0, w, h)
         measureCandidates()
-        contentDirty = true
     }
 
     override fun onConfigurationChanged(newConfig: Configuration?) {
         super.onConfigurationChanged(newConfig)
         applyThemeColors()
-        contentDirty = true
         invalidate()
     }
 
@@ -195,72 +198,62 @@ class CandidateBarView(context: Context) : View(context), Choreographer.FrameCal
         Choreographer.getInstance().removeFrameCallback(this)
     }
 
-    private fun recordBar() {
-        val c = barNode.beginRecording(width, height)
-        try {
-            c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
-            c.drawLine(0f, 0f, width.toFloat(), 0f, dividerPaint)
-
-            if (composingDisplay.isEmpty() && candidates.isEmpty()) {
-                val fm = idlePaint.fontMetrics
-                val cy = height * 0.5f - (fm.ascent + fm.descent) * 0.5f
-                c.drawText("LiquidIME  ·  离线全量词库  ·  0 联网权限", 16f * density, cy, idlePaint)
-            } else {
-                val actionW = actionZoneWidth()
-                val clipRight = (width - actionW).coerceAtLeast(0f)
-
-                c.save()
-                c.clipRect(0f, 0f, clipRight, height.toFloat())
-                if (composingDisplay.isNotEmpty()) {
-                    c.drawText(composingDisplay, 14f * density, 13.5f * density, pinyinPaint)
-                }
-                val rowCenterY = if (composingDisplay.isNotEmpty()) height * 0.68f else height * 0.52f
-                for (i in candidates.indices) {
-                    val left = itemLefts[i] - scrollXOffset
-                    val right = itemRights[i] - scrollXOffset
-                    if (right < 0f || left > clipRight) continue
-                    val paint = if (i == 0) topCandPaint else candPaint
-                    val fm = paint.fontMetrics
-                    val baseline = rowCenterY - (fm.ascent + fm.descent) * 0.5f
-                    c.drawText(candidates[i].text, (left + right) * 0.5f, baseline, paint)
-                }
-                c.restore()
-
-                // Right-side fixed action zone (Clear + Expand/Collapse)
-                if (actionW > 0f) {
-                    c.drawRect(clipRight, 1f, width.toFloat(), height.toFloat(), actionBgPaint)
-                    c.drawLine(clipRight, 8f * density, clipRight, height - 8f * density, dividerPaint)
-
-                    val fm = actionIconPaint.fontMetrics
-                    val cy = height * 0.5f - (fm.ascent + fm.descent) * 0.5f
-                    if (actionW > expandBtnWidth + 1f) {
-                        val clearCx = clipRight + clearBtnWidth * 0.5f
-                        c.drawText("✕", clearCx, cy, actionIconPaint)
-                    }
-                    val expandCx = width - expandBtnWidth * 0.5f
-                    c.drawText(if (isExpanded) "⌃" else "⌄", expandCx, cy, actionIconPaint)
-                }
-            }
-        } finally {
-            barNode.endRecording()
-        }
-        contentDirty = false
-    }
-
     override fun onDraw(canvas: Canvas) {
         if (width <= 0 || height <= 0) return
-        if (contentDirty) recordBar()
+
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
+        // iOS 27 top specular catchlight hairline separating glass surface from underlying app
+        canvas.drawLine(0f, 0.5f * density, width.toFloat(), 0.5f * density, topCatchlightPaint)
+
+        if (composingDisplay.isEmpty() && candidates.isEmpty()) {
+            val fm = idlePaint.fontMetrics
+            val cy = height * 0.5f - (fm.ascent + fm.descent) * 0.5f
+            canvas.drawText("LiquidIME  ·  全量离线词库  ·  0 联网权限", 16f * density, cy, idlePaint)
+        } else {
+            val actionW = actionZoneWidth()
+            val clipRight = (width - actionW).coerceAtLeast(0f)
+
+            canvas.save()
+            canvas.clipRect(0f, 0f, clipRight, height.toFloat())
+            if (composingDisplay.isNotEmpty()) {
+                canvas.drawText(composingDisplay, 14f * density, 13.5f * density, pinyinPaint)
+            }
+            val rowCenterY = if (composingDisplay.isNotEmpty()) height * 0.68f else height * 0.52f
+            for (i in candidates.indices) {
+                val left = itemLefts[i] - scrollXOffset
+                val right = itemRights[i] - scrollXOffset
+                if (right < 0f || left > clipRight) continue
+                val paint = if (i == 0) topCandPaint else candPaint
+                val fm = paint.fontMetrics
+                val baseline = rowCenterY - (fm.ascent + fm.descent) * 0.5f
+                canvas.drawText(candidates[i].text, (left + right) * 0.5f, baseline, paint)
+            }
+            canvas.restore()
+
+            if (actionW > 0f) {
+                canvas.drawRect(clipRight, 1f, width.toFloat(), height.toFloat(), actionBgPaint)
+                canvas.drawLine(clipRight, 8f * density, clipRight, height - 8f * density, dividerPaint)
+
+                val fm = actionIconPaint.fontMetrics
+                val cy = height * 0.5f - (fm.ascent + fm.descent) * 0.5f
+                if (actionW > expandBtnWidth + 1f) {
+                    val clearCx = clipRight + clearBtnWidth * 0.5f
+                    canvas.drawText("✕", clearCx, cy, actionIconPaint)
+                }
+                val expandCx = width - expandBtnWidth * 0.5f
+                canvas.drawText(if (isExpanded) "⌃" else "⌄", expandCx, cy, actionIconPaint)
+            }
+        }
 
         val alpha = lensAlpha.value.coerceIn(0f, 1f)
         if (alpha > 0.002f) {
             updateShaderUniforms(alpha)
-            barNode.setRenderEffect(RenderEffect.createRuntimeShaderEffect(lensShader, "backdrop"))
+            setRenderEffect(RenderEffect.createRuntimeShaderEffect(lensShader, "backdrop"))
             shaderActive = true
         } else if (shaderActive) {
-            barNode.setRenderEffect(null)
+            setRenderEffect(null)
             shaderActive = false
         }
-        canvas.drawRenderNode(barNode)
     }
 
     private fun updateShaderUniforms(alpha: Float) {
@@ -331,7 +324,6 @@ class CandidateBarView(context: Context) : View(context), Choreographer.FrameCal
                 }
                 if (isDraggingScroll) {
                     scrollXOffset = (scrollXOffset - dx).coerceIn(0f, maxScroll)
-                    contentDirty = true
                     invalidate()
                 } else if (event.x < actionLeft) {
                     val idx = findCandidateAt(event.x)

@@ -1,8 +1,11 @@
 package io.liquidime.android.ime
 
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.inputmethodservice.InputMethodService
 import android.view.KeyEvent
 import android.view.View
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import io.liquidime.android.engine.NextWordPredictor
 import io.liquidime.android.engine.PinyinCandidate
@@ -20,7 +23,9 @@ import io.liquidime.android.keyboard.ShiftState
 import kotlin.math.abs
 
 /**
- * v1.1 InputMethodService for LiquidIME (Daily-Driver + vivo OriginOS tuned).
+ * v1.2 InputMethodService for LiquidIME:
+ * - Enables real-time behind-window SurfaceFlinger blur (`FLAG_BLUR_BEHIND` + `blurBehindRadius`)
+ *   so the translucent Liquid Glass keyboard genuinely refracts & reveals the app underneath.
  */
 class LiquidImeService : InputMethodService(),
     LiquidKeyboardView.OnKeyActionListener,
@@ -58,12 +63,10 @@ class LiquidImeService : InputMethodService(),
         }
     }
 
-    /**
-     * Prevent OriginOS / Android from forcing a giant fullscreen extract-edit overlay in portrait.
-     */
     override fun onEvaluateFullscreenMode(): Boolean = false
 
     override fun onCreateInputView(): View {
+        configureGlassImeWindow()
         val view = LiquidInputContainerView(this).apply {
             keyboardView.listener = this@LiquidImeService
             candidateBar.listener = this@LiquidImeService
@@ -75,9 +78,20 @@ class LiquidImeService : InputMethodService(),
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        configureGlassImeWindow()
+        containerView?.refreshGlassPreferences()
         currentImeAction = info?.imeOptions?.and(EditorInfo.IME_MASK_ACTION) ?: EditorInfo.IME_ACTION_NONE
         lastCommittedWord = null
         clearComposing(refreshPrediction = true)
+    }
+
+    private fun configureGlassImeWindow() {
+        val w = window?.window ?: return
+        w.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        w.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+        w.attributes = w.attributes.also { lp ->
+            lp.blurBehindRadius = 42
+        }
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {

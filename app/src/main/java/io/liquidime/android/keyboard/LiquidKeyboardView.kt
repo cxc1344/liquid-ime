@@ -6,8 +6,8 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.RenderEffect
-import android.graphics.RenderNode
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -19,18 +19,23 @@ import android.view.VelocityTracker
 import android.view.View
 import io.liquidime.android.physics.UnboundedSpring1D
 import io.liquidime.android.physics.UnboundedSpring2D
+import io.liquidime.android.shader.LiquidGlassPrefs
 import io.liquidime.android.shader.LiquidLensShader
+import io.liquidime.android.shader.OpticalProfile
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 /**
- * High-performance 120Hz dual-state Liquid Glass keyboard view (v1.1).
+ * High-performance 120Hz True Transparent Liquid Glass keyboard view (v1.2).
  *
- * Daily-driver features:
- * - REST STATE: Cached in RenderNode (0 Shader cost).
- * - LIFTED STATE: Single floating AGSL Liquid Lens driven by UnboundedSpring2D + Choreographer.
- * - Quick comma/period on QWERTY bottom row, 123/#+= symbol panels, Spacebar cursor glide,
- *   and swipe-left on Backspace to clear entire composing buffer.
+ * Fixes & Upgrades:
+ * - Draws directly to Canvas (eliminating OriginOS RenderNode blank-screen bug 100%).
+ * - True translucent iOS 27 Liquid Glass material: lets the blurred app behind the IME window
+ *   shine through (`Clear <-> Default <-> Tinted` controlled via [LiquidGlassPrefs]).
+ * - Dual-state GPU isolation: at rest `setRenderEffect(null)` (0 Shader cost); on touch/glide
+ *   applies `RenderEffect.createRuntimeShaderEffect` directly on the View while the magnified
+ *   glyph is rendered crisp in [LiquidInputContainerView.dispatchDraw] above the lens.
  */
 class LiquidKeyboardView(context: Context) : View(context), Choreographer.FrameCallback {
 
@@ -45,6 +50,7 @@ class LiquidKeyboardView(context: Context) : View(context), Choreographer.FrameC
     }
 
     var listener: OnKeyActionListener? = null
+    var onLensOverlayChanged: (() -> Unit)? = null
 
     private val density = resources.displayMetrics.density
     private val qwertyLayout = QwertyLayout()
@@ -88,17 +94,21 @@ class LiquidKeyboardView(context: Context) : View(context), Choreographer.FrameC
     private val lensHalfH = UnboundedSpring1D(stiffness = 520f, dampingRatio = 0.72f, initialValue = 36f * density)
     private val pressGlow = UnboundedSpring1D(stiffness = 460f, dampingRatio = 0.80f, initialValue = 0f)
 
-    private val boardRenderNode = RenderNode("LiquidKeyboardBoard")
     private val lensShader: RuntimeShader = LiquidLensShader.create()
-    private var staticBoardDirty = true
     private var shaderActive = false
 
     private var frameLoopRunning = false
     private var lastFrameNanos = 0L
 
+    // Pre-allocated Paints (zero GC during 120Hz typing)
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val keyFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val funcKeyFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val enterKeyFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val keyOuterRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 0.6f * density
+    }
     private val keyStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 1.0f * density
@@ -111,10 +121,11 @@ class LiquidKeyboardView(context: Context) : View(context), Choreographer.FrameC
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
-    private val lensGlyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val enterTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
     }
+    private val insetRect = RectF()
 
     private val isDarkTheme: Boolean
         get() = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
@@ -123,28 +134,45 @@ class LiquidKeyboardView(context: Context) : View(context), Choreographer.FrameC
     init {
         isFocusable = false
         isClickable = true
+        setWillNotDraw(false)
         applyThemeColors()
     }
 
+    fun refreshGlassPreferences() {
+        applyThemeColors()
+        invalidate()
+    }
+
     private fun applyThemeColors() {
+        val tint = LiquidGlassPrefs.getTint(context) // 0 = Clear, 0.5 = Default, 1.0 = Tinted
         if (isDarkTheme) {
-            bgPaint.color = Color.argb(232, 18, 20, 26)
-            keyFillPaint.color = Color.argb(148, 58, 63, 74)
-            funcKeyFillPaint.color = Color.argb(138, 38, 42, 52)
-            keyTextPaint.color = Color.argb(245, 244, 246, 250)
-            funcTextPaint.color = Color.argb(225, 210, 216, 228)
-            lensGlyphPaint.color = Color.WHITE
+            val bgAlpha = (46 + tint * 124).roundToInt().coerceIn(40, 185)
+            val keyAlpha = (64 + tint * 78).roundToInt().coerceIn(54, 155)
+            val funcAlpha = (48 + tint * 68).roundToInt().coerceIn(40, 130)
+            bgPaint.color = Color.argb(bgAlpha, 14, 18, 28)
+            keyFillPaint.color = Color.argb(keyAlpha, 255, 255, 255)
+            funcKeyFillPaint.color = Color.argb(funcAlpha, 160, 178, 210)
+            enterKeyFillPaint.color = Color.argb(175, 45, 130, 255)
+            keyOuterRimPaint.color = Color.argb(46, 0, 0, 0)
+            keyTextPaint.color = Color.argb(248, 248, 250, 255)
+            funcTextPaint.color = Color.argb(232, 224, 232, 246)
+            enterTextPaint.color = Color.WHITE
         } else {
-            bgPaint.color = Color.argb(232, 232, 236, 244)
-            keyFillPaint.color = Color.argb(208, 255, 255, 255)
-            funcKeyFillPaint.color = Color.argb(188, 208, 214, 226)
-            keyTextPaint.color = Color.argb(240, 20, 24, 32)
-            funcTextPaint.color = Color.argb(220, 44, 50, 62)
-            lensGlyphPaint.color = Color.argb(245, 16, 20, 28)
+            val bgAlpha = (64 + tint * 130).roundToInt().coerceIn(55, 205)
+            val keyAlpha = (128 + tint * 95).roundToInt().coerceIn(115, 230)
+            val funcAlpha = (92 + tint * 85).roundToInt().coerceIn(80, 190)
+            bgPaint.color = Color.argb(bgAlpha, 232, 238, 248)
+            keyFillPaint.color = Color.argb(keyAlpha, 255, 255, 255)
+            funcKeyFillPaint.color = Color.argb(funcAlpha, 205, 214, 230)
+            enterKeyFillPaint.color = Color.argb(200, 30, 116, 245)
+            keyOuterRimPaint.color = Color.argb(32, 15, 23, 42)
+            keyTextPaint.color = Color.argb(242, 16, 20, 30)
+            funcTextPaint.color = Color.argb(225, 36, 44, 60)
+            enterTextPaint.color = Color.WHITE
         }
         keyTextPaint.textSize = 21f * density
         funcTextPaint.textSize = 14.5f * density
-        lensGlyphPaint.textSize = 28f * density
+        enterTextPaint.textSize = 16.5f * density
     }
 
     private fun rebuildActiveLayout() {
@@ -167,7 +195,6 @@ class LiquidKeyboardView(context: Context) : View(context), Choreographer.FrameC
                 insetRow1 = keyboardMode == KeyboardMode.ALPHA
             )
         }
-        staticBoardDirty = true
         invalidate()
     }
 
@@ -177,13 +204,12 @@ class LiquidKeyboardView(context: Context) : View(context), Choreographer.FrameC
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        boardRenderNode.setPosition(0, 0, w, h)
         keyStrokePaint.shader = LinearGradient(
             0f, 0f, w.toFloat(), h.toFloat(),
             intArrayOf(
-                if (isDarkTheme) Color.argb(115, 255, 255, 255) else Color.argb(220, 255, 255, 255),
-                if (isDarkTheme) Color.argb(22, 255, 255, 255) else Color.argb(40, 255, 255, 255),
-                if (isDarkTheme) Color.argb(82, 210, 230, 255) else Color.argb(165, 255, 255, 255)
+                if (isDarkTheme) Color.argb(145, 255, 255, 255) else Color.argb(235, 255, 255, 255),
+                if (isDarkTheme) Color.argb(28, 255, 255, 255) else Color.argb(45, 255, 255, 255),
+                if (isDarkTheme) Color.argb(95, 185, 220, 255) else Color.argb(175, 255, 255, 255)
             ),
             floatArrayOf(0f, 0.5f, 1f),
             Shader.TileMode.CLAMP
@@ -194,7 +220,6 @@ class LiquidKeyboardView(context: Context) : View(context), Choreographer.FrameC
     override fun onConfigurationChanged(newConfig: Configuration?) {
         super.onConfigurationChanged(newConfig)
         applyThemeColors()
-        staticBoardDirty = true
         invalidate()
     }
 
@@ -206,72 +231,81 @@ class LiquidKeyboardView(context: Context) : View(context), Choreographer.FrameC
         velocityTracker = null
     }
 
-    private fun recordStaticBoard() {
-        val canvas = boardRenderNode.beginRecording(width, height)
-        try {
-            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
-            val cornerR = 11f * density
-            val textCenterOffset = -(keyTextPaint.fontMetrics.ascent + keyTextPaint.fontMetrics.descent) * 0.5f
-            val funcCenterOffset = -(funcTextPaint.fontMetrics.ascent + funcTextPaint.fontMetrics.descent) * 0.5f
-
-            for (i in activeKeys.indices) {
-                val key = activeKeys[i]
-                val fillPaint = if (key.isFunctional) funcKeyFillPaint else keyFillPaint
-                canvas.drawRoundRect(key.bounds, cornerR, cornerR, fillPaint)
-                canvas.drawRoundRect(key.bounds, cornerR, cornerR, keyStrokePaint)
-
-                val label = key.displayLabel(shiftState, isChineseMode)
-                val paint = if (key.isFunctional || key.code == KeyCode.SPACE) funcTextPaint else keyTextPaint
-                val yOffset = if (key.isFunctional || key.code == KeyCode.SPACE) funcCenterOffset else textCenterOffset
-                canvas.drawText(label, key.centerX, key.centerY + yOffset, paint)
-            }
-        } finally {
-            boardRenderNode.endRecording()
-        }
-        staticBoardDirty = false
-    }
-
     override fun onDraw(canvas: Canvas) {
         if (width <= 0 || height <= 0) return
-        if (staticBoardDirty) recordStaticBoard()
 
+        // 1. Translucent glass backdrop (lets blurred app content behind IME shine through)
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
+
+        // 2. Draw all glass keycaps directly to Canvas (zero RenderNode blank-screen risk)
+        val cornerR = 11f * density
+        val textCenterOffset = -(keyTextPaint.fontMetrics.ascent + keyTextPaint.fontMetrics.descent) * 0.5f
+        val funcCenterOffset = -(funcTextPaint.fontMetrics.ascent + funcTextPaint.fontMetrics.descent) * 0.5f
+        val enterCenterOffset = -(enterTextPaint.fontMetrics.ascent + enterTextPaint.fontMetrics.descent) * 0.5f
+
+        for (i in activeKeys.indices) {
+            val key = activeKeys[i]
+            val fillPaint = when {
+                key.code == KeyCode.ENTER -> enterKeyFillPaint
+                key.isFunctional -> funcKeyFillPaint
+                else -> keyFillPaint
+            }
+            // Outer contrast hairline + glass fill + inner top-left/bottom-right specular rim
+            canvas.drawRoundRect(key.bounds, cornerR, cornerR, fillPaint)
+            canvas.drawRoundRect(key.bounds, cornerR, cornerR, keyOuterRimPaint)
+            insetRect.set(
+                key.bounds.left + 0.8f * density,
+                key.bounds.top + 0.8f * density,
+                key.bounds.right - 0.8f * density,
+                key.bounds.bottom - 0.8f * density
+            )
+            canvas.drawRoundRect(insetRect, cornerR - 0.8f * density, cornerR - 0.8f * density, keyStrokePaint)
+
+            val label = key.displayLabel(shiftState, isChineseMode)
+            val (paint, yOffset) = when {
+                key.code == KeyCode.ENTER -> enterTextPaint to enterCenterOffset
+                key.isFunctional || key.code == KeyCode.SPACE -> funcTextPaint to funcCenterOffset
+                else -> keyTextPaint to textCenterOffset
+            }
+            canvas.drawText(label, key.centerX, key.centerY + yOffset, paint)
+        }
+
+        // 3. Apply AGSL Liquid Lens RenderEffect ONLY while active (0 GPU shader cost at rest)
         val alpha = lensAlpha.value.coerceIn(0f, 1f)
         if (alpha > 0.002f) {
             updateLensShaderUniforms(alpha)
-            boardRenderNode.setRenderEffect(
-                RenderEffect.createRuntimeShaderEffect(lensShader, "backdrop")
-            )
+            setRenderEffect(RenderEffect.createRuntimeShaderEffect(lensShader, "backdrop"))
             shaderActive = true
         } else if (shaderActive) {
-            boardRenderNode.setRenderEffect(null)
+            setRenderEffect(null)
             shaderActive = false
-        }
-
-        canvas.drawRenderNode(boardRenderNode)
-
-        val k = activeKey
-        if (alpha > 0.05f && k != null) {
-            val glyph = when {
-                spaceGlideActive -> "⇄"
-                k.code == KeyCode.CHAR || k.code == KeyCode.COMMA || k.code == KeyCode.PERIOD ->
-                    k.displayLabel(shiftState, isChineseMode)
-                else -> null
-            }
-            if (glyph != null) {
-                lensGlyphPaint.alpha = (alpha * 255f).toInt().coerceIn(0, 255)
-                val fm = lensGlyphPaint.fontMetrics
-                val cy = lensPos.y.value - (fm.ascent + fm.descent) * 0.5f
-                canvas.drawText(glyph, lensPos.x.value, cy, lensGlyphPaint)
-            }
         }
     }
 
+    /**
+     * Exposes current lifted lens glyph & coordinates so [LiquidInputContainerView]
+     * can render crisp foreground ink above the refracted glass lens.
+     */
+    fun getActiveOverlayGlyph(): Pair<String, FloatArray>? {
+        val alpha = lensAlpha.value.coerceIn(0f, 1f)
+        val k = activeKey
+        if (alpha <= 0.05f || k == null) return null
+        val glyph = when {
+            spaceGlideActive -> "⇄"
+            k.code == KeyCode.CHAR || k.code == KeyCode.COMMA || k.code == KeyCode.PERIOD ->
+                k.displayLabel(shiftState, isChineseMode)
+            else -> return null
+        }
+        return glyph to floatArrayOf(lensPos.x.value, lensPos.y.value, alpha)
+    }
+
     private fun updateLensShaderUniforms(alpha: Float) {
+        val profile = OpticalProfile.ALL[LiquidGlassPrefs.getProfileIndex(context)]
         lensShader.setFloatUniform("uResolution", width.toFloat(), height.toFloat())
         lensShader.setFloatUniform("uLensCenter", lensPos.x.value, lensPos.y.value)
         lensShader.setFloatUniform("uLensHalfSize", lensHalfW.value, lensHalfH.value)
-        lensShader.setFloatUniform("uSquircleExp", 4.2f)
-        lensShader.setFloatUniform("uBevelWidth", 18f * density)
+        lensShader.setFloatUniform("uSquircleExp", profile.squircleExp)
+        lensShader.setFloatUniform("uBevelWidth", profile.bevelDp * density)
         lensShader.setFloatUniform("uLensAlpha", alpha)
         lensShader.setFloatUniform("uStretchAxis", lensPos.axisX, lensPos.axisY)
         lensShader.setFloatUniform("uStretch", lensPos.stretch)
@@ -280,8 +314,8 @@ class LiquidKeyboardView(context: Context) : View(context), Choreographer.FrameC
         lensShader.setFloatUniform("uMergeSmoothK", 0f)
         lensShader.setFloatUniform("uTouchPos", touchX, touchY)
         lensShader.setFloatUniform("uPressIntensity", pressGlow.value.coerceIn(0f, 1f))
-        lensShader.setFloatUniform("uRefractionPx", 22f * density)
-        lensShader.setFloatUniform("uDispersion", 0.24f)
+        lensShader.setFloatUniform("uRefractionPx", profile.refractionDp * density)
+        lensShader.setFloatUniform("uDispersion", profile.dispersion)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -401,7 +435,6 @@ class LiquidKeyboardView(context: Context) : View(context), Choreographer.FrameC
         touchX = clampedX
         touchY = clampedY
 
-        // Swipe left on Backspace >= 42dp -> clear entire composing buffer in one gesture
         if (activeKey?.code == KeyCode.BACKSPACE) {
             if (!backspaceSwipeCleared && (backspaceDownX - rawX) > 42f * density) {
                 backspaceSwipeCleared = true
@@ -414,7 +447,6 @@ class LiquidKeyboardView(context: Context) : View(context), Choreographer.FrameC
             return
         }
 
-        // Spacebar horizontal cursor glide trackpad
         if (activeKey?.code == KeyCode.SPACE) {
             val totalDx = rawX - spaceDownX
             if (!spaceGlideActive && abs(totalDx) > 16f * density) {
@@ -488,7 +520,6 @@ class LiquidKeyboardView(context: Context) : View(context), Choreographer.FrameC
                     ShiftState.CAPS_LOCK -> ShiftState.OFF
                 }
                 lastShiftTapMs = now
-                staticBoardDirty = true
                 invalidate()
             }
             KeyCode.LANGUAGE -> {
@@ -508,7 +539,6 @@ class LiquidKeyboardView(context: Context) : View(context), Choreographer.FrameC
                 listener?.onCommitKey(key, shiftState, isChineseMode)
                 if (key.code == KeyCode.CHAR && keyboardMode == KeyboardMode.ALPHA && shiftState == ShiftState.SINGLE) {
                     shiftState = ShiftState.OFF
-                    staticBoardDirty = true
                 }
             }
         }
@@ -556,12 +586,16 @@ class LiquidKeyboardView(context: Context) : View(context), Choreographer.FrameC
         val m4 = lensHalfH.step(dt)
         val m5 = pressGlow.step(dt)
         invalidate()
+        onLensOverlayChanged?.invoke()
 
         if (m1 || m2 || m3 || m4 || m5) {
             Choreographer.getInstance().postFrameCallback(this)
         } else {
             frameLoopRunning = false
-            if (lensAlpha.value <= 0.002f) activeKey = null
+            if (lensAlpha.value <= 0.002f) {
+                activeKey = null
+                onLensOverlayChanged?.invoke()
+            }
         }
     }
 }

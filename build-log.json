@@ -30,5 +30,21 @@
     "what": "Fixed composeSentenceViterbi() scoring from positive ln(freq)-2.2 to negative log-probability ln(freq/65536.0)-3.5.",
     "why": "Positive per-segment scores caused Viterbi to split words into fragmented single characters (e.g. '进提按'). Negative log-probability ensures multi-char phrases strictly outscore fragmented chars.",
     "verification": "Re-ran Python Viterbi simulation against the 4.1MB pinyin_trie.bin and confirmed clean multi-word sentence output."
+  },
+  {
+    "index": 5,
+    "timestamp": "2026-12-10T22:58:17.273165+08:00",
+    "step": "5_fix_invisible_keyboard_and_transparent_glass",
+    "what": "Replaced RenderNode display-list caching with direct Canvas rendering + View.setRenderEffect in LiquidKeyboardView, CandidateBarView, and LiquidLensPlaygroundView; enabled FLAG_BLUR_BEHIND (blurBehindRadius=42) and Color.TRANSPARENT on IME window; updated LiquidLensShader for premultiplied-alpha compositing over translucent gaps; moved magnified glyph to LiquidInputContainerView.dispatchDraw.",
+    "why": "Fix the OriginOS invisible keyboard bug seen in 1000329774.mp4/1000329772.jpg and make the entire keyboard backdrop truly translucent so blurred app content shines through.",
+    "verification": "Verified 0 RenderNode references remain in rendering views, 15/15 AGSL uniforms match, and premultiplied alpha output preserves background transparency."
+  },
+  {
+    "index": 6,
+    "timestamp": "2026-12-10T22:58:17.297738+08:00",
+    "step": "6_logo_and_taste_engine_ios27_ui",
+    "what": "Added adaptive vector app icon (ic_launcher/ic_launcher_round with Liquid Glass squircle lens + L glyph), LiquidGlassPrefs (Clear<->Default<->Tinted slider + OpticalProfile persistence), and rebuilt MainActivity + LiquidLensPlaygroundView per taste-engine liquid-glass-ios27 spec (architectural hairline grid backdrop, glass capsules, transparency slider, vivo OriginOS status pills); bumped to v1.2.0 (versionCode 12).",
+    "why": "Address missing app logo and redesign the plain Android UI into an authentic iOS 27 Liquid Glass interface matching taste-engine v5.1.",
+    "verification": "Validated all 8 XML files (including adaptive icons and vector drawables), AGSL uniforms, and packaged LiquidIME-v1.2.0-source.zip."
   }
 ]

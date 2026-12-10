@@ -11,8 +11,8 @@ android {
         applicationId = "io.liquidime.android"
         minSdk = 33 // Android 13+ required for AGSL RuntimeShader & RenderEffect
         targetSdk = 35
-        versionCode = 11
-        versionName = "1.1.0"
+        versionCode = 12
+        versionName = "1.2.0"
     }
 
     androidResources {

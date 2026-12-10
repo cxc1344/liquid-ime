@@ -10,12 +10,12 @@ import android.graphics.Typeface
 import android.view.MotionEvent
 import android.view.View
 import io.liquidime.android.engine.PinyinCandidate
+import io.liquidime.android.shader.LiquidGlassPrefs
 import kotlin.math.ceil
+import kotlin.math.roundToInt
 
 /**
- * Multi-row paginated Candidate Grid Drawer (replaces keyboard area when `⌄` is tapped,
- * keeping exact 244dp IME height so the host app never jumps).
- * Supports 4-column grid + Prev/Next page buttons + Collapse (`⌃`) + Clear (`清空`).
+ * Translucent Liquid Glass 4x4 Paginated Candidate Grid Drawer (v1.2).
  */
 class CandidateGridView(context: Context) : View(context) {
 
@@ -31,7 +31,7 @@ class CandidateGridView(context: Context) : View(context) {
     private val density = resources.displayMetrics.density
     private var candidates: List<PinyinCandidate> = emptyList()
     private var currentPage = 0
-    private val pageSize = 16 // 4 columns x 4 rows per page
+    private val pageSize = 16
 
     private val cellRects = Array(pageSize) { RectF() }
     private val prevBtnRect = RectF()
@@ -41,6 +41,10 @@ class CandidateGridView(context: Context) : View(context) {
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val cellPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val cellRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 0.8f * density
+    }
     private val btnPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
@@ -49,7 +53,7 @@ class CandidateGridView(context: Context) : View(context) {
     }
     private val btnTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
-        textSize = 14f * density
+        textSize = 13.5f * density
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
 
@@ -61,19 +65,29 @@ class CandidateGridView(context: Context) : View(context) {
         applyTheme()
     }
 
+    fun refreshGlassPreferences() {
+        applyTheme()
+        invalidate()
+    }
+
     private fun applyTheme() {
+        val tint = LiquidGlassPrefs.getTint(context)
         if (isDarkTheme) {
-            bgPaint.color = Color.argb(236, 18, 20, 26)
-            cellPaint.color = Color.argb(140, 56, 62, 74)
-            btnPaint.color = Color.argb(165, 38, 43, 54)
-            textPaint.color = Color.argb(245, 244, 246, 250)
-            btnTextPaint.color = Color.argb(225, 210, 218, 232)
+            val bgAlpha = (46 + tint * 124).roundToInt().coerceIn(40, 185)
+            bgPaint.color = Color.argb(bgAlpha, 14, 18, 28)
+            cellPaint.color = Color.argb((64 + tint * 78).roundToInt(), 255, 255, 255)
+            cellRimPaint.color = Color.argb(85, 255, 255, 255)
+            btnPaint.color = Color.argb((48 + tint * 68).roundToInt(), 160, 178, 210)
+            textPaint.color = Color.argb(248, 248, 250, 255)
+            btnTextPaint.color = Color.argb(232, 220, 230, 246)
         } else {
-            bgPaint.color = Color.argb(236, 232, 236, 244)
-            cellPaint.color = Color.argb(215, 255, 255, 255)
-            btnPaint.color = Color.argb(195, 208, 214, 226)
-            textPaint.color = Color.argb(240, 20, 24, 32)
-            btnTextPaint.color = Color.argb(220, 44, 50, 62)
+            val bgAlpha = (64 + tint * 130).roundToInt().coerceIn(55, 205)
+            bgPaint.color = Color.argb(bgAlpha, 232, 238, 248)
+            cellPaint.color = Color.argb((128 + tint * 95).roundToInt(), 255, 255, 255)
+            cellRimPaint.color = Color.argb(180, 255, 255, 255)
+            btnPaint.color = Color.argb((92 + tint * 85).roundToInt(), 205, 214, 230)
+            textPaint.color = Color.argb(242, 16, 20, 30)
+            btnTextPaint.color = Color.argb(225, 36, 44, 60)
         }
     }
 
@@ -131,6 +145,7 @@ class CandidateGridView(context: Context) : View(context) {
             if (idx >= candidates.size) break
             val rect = cellRects[i]
             canvas.drawRoundRect(rect, corner, corner, cellPaint)
+            canvas.drawRoundRect(rect, corner, corner, cellRimPaint)
             canvas.drawText(candidates[idx].text, rect.centerX(), rect.centerY() + yOff, textPaint)
         }
 
@@ -138,15 +153,19 @@ class CandidateGridView(context: Context) : View(context) {
         val byOff = -(bfm.ascent + bfm.descent) * 0.5f
 
         canvas.drawRoundRect(prevBtnRect, corner, corner, btnPaint)
+        canvas.drawRoundRect(prevBtnRect, corner, corner, cellRimPaint)
         canvas.drawText("◀ 上一页", prevBtnRect.centerX(), prevBtnRect.centerY() + byOff, btnTextPaint)
 
         canvas.drawRoundRect(nextBtnRect, corner, corner, btnPaint)
+        canvas.drawRoundRect(nextBtnRect, corner, corner, cellRimPaint)
         canvas.drawText("下一页 (${currentPage + 1}/$totalPages)", nextBtnRect.centerX(), nextBtnRect.centerY() + byOff, btnTextPaint)
 
         canvas.drawRoundRect(clearBtnRect, corner, corner, btnPaint)
+        canvas.drawRoundRect(clearBtnRect, corner, corner, cellRimPaint)
         canvas.drawText("清空拼音", clearBtnRect.centerX(), clearBtnRect.centerY() + byOff, btnTextPaint)
 
         canvas.drawRoundRect(closeBtnRect, corner, corner, btnPaint)
+        canvas.drawRoundRect(closeBtnRect, corner, corner, cellRimPaint)
         canvas.drawText("收起 ⌃", closeBtnRect.centerX(), closeBtnRect.centerY() + byOff, btnTextPaint)
     }
 

@@ -5,6 +5,8 @@ import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
 import android.graphics.Typeface
@@ -21,9 +23,9 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * Translucent Liquid Glass Candidate Bar (v1.2).
- * Draws directly to Canvas (zero RenderNode drop risk) and applies View.setRenderEffect
- * ONLY during touch/glide across candidates.
+ * Translucent iOS 27 Floating Glass Sheet Candidate Bar (v1.3):
+ * - Rounded top corners (18dp) with continuous top specular catchlight rim.
+ * - Always shows `✕` (dismiss/clear) + `⌄`/`⌃` (expand/collapse) when candidates or predictions exist.
  */
 class CandidateBarView(context: Context) : View(context), Choreographer.FrameCallback {
 
@@ -68,8 +70,20 @@ class CandidateBarView(context: Context) : View(context), Choreographer.FrameCal
     private var frameLoopRunning = false
     private var lastFrameNanos = 0L
 
+    private val sheetPath = Path()
+    private val sheetRadii = floatArrayOf(
+        18f * density, 18f * density,
+        18f * density, 18f * density,
+        0f, 0f,
+        0f, 0f
+    )
+    private val sheetRect = RectF()
+
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val topCatchlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = 0.9f * density }
+    private val topRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.0f * density
+    }
     private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = 0.8f * density }
     private val actionBgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val actionIconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -115,10 +129,10 @@ class CandidateBarView(context: Context) : View(context), Choreographer.FrameCal
         if (isDarkTheme) {
             val bgAlpha = (46 + tint * 124).roundToInt().coerceIn(40, 185)
             bgPaint.color = Color.argb(bgAlpha, 14, 18, 28)
-            actionBgPaint.color = Color.argb((bgAlpha + 20).coerceAtMost(210), 20, 25, 38)
-            topCatchlightPaint.color = Color.argb(110, 255, 255, 255)
+            actionBgPaint.color = Color.argb((bgAlpha + 22).coerceAtMost(210), 20, 25, 38)
+            topRimPaint.color = Color.argb(128, 255, 255, 255)
             dividerPaint.color = Color.argb(46, 255, 255, 255)
-            actionIconPaint.color = Color.argb(230, 210, 222, 240)
+            actionIconPaint.color = Color.argb(232, 214, 224, 242)
             pinyinPaint.color = Color.argb(225, 125, 200, 255)
             candPaint.color = Color.argb(242, 242, 246, 252)
             topCandPaint.color = Color.WHITE
@@ -127,7 +141,7 @@ class CandidateBarView(context: Context) : View(context), Choreographer.FrameCal
             val bgAlpha = (64 + tint * 130).roundToInt().coerceIn(55, 205)
             bgPaint.color = Color.argb(bgAlpha, 232, 238, 248)
             actionBgPaint.color = Color.argb((bgAlpha + 18).coerceAtMost(220), 224, 232, 244)
-            topCatchlightPaint.color = Color.argb(215, 255, 255, 255)
+            topRimPaint.color = Color.argb(220, 255, 255, 255)
             dividerPaint.color = Color.argb(35, 15, 23, 42)
             actionIconPaint.color = Color.argb(225, 36, 46, 66)
             pinyinPaint.color = Color.argb(235, 20, 96, 210)
@@ -155,15 +169,11 @@ class CandidateBarView(context: Context) : View(context), Choreographer.FrameCal
 
     private fun actionZoneWidth(): Float {
         if (candidates.isEmpty()) return 0f
-        return if (composingDisplay.isNotEmpty() && !composingDisplay.startsWith("✦")) {
-            expandBtnWidth + clearBtnWidth
-        } else {
-            expandBtnWidth
-        }
+        return expandBtnWidth + clearBtnWidth
     }
 
     private fun measureCandidates() {
-        var cursor = 12f * density
+        var cursor = 14f * density
         val padH = 14f * density
         for (i in candidates.indices) {
             val paint = if (i == 0) topCandPaint else candPaint
@@ -183,6 +193,9 @@ class CandidateBarView(context: Context) : View(context), Choreographer.FrameCal
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        sheetRect.set(0f, 0f, w.toFloat(), h.toFloat())
+        sheetPath.reset()
+        sheetPath.addRoundRect(sheetRect, sheetRadii, Path.Direction.CW)
         measureCandidates()
     }
 
@@ -201,14 +214,14 @@ class CandidateBarView(context: Context) : View(context), Choreographer.FrameCal
     override fun onDraw(canvas: Canvas) {
         if (width <= 0 || height <= 0) return
 
-        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
-        // iOS 27 top specular catchlight hairline separating glass surface from underlying app
-        canvas.drawLine(0f, 0.5f * density, width.toFloat(), 0.5f * density, topCatchlightPaint)
+        canvas.save()
+        canvas.clipPath(sheetPath)
+        canvas.drawPath(sheetPath, bgPaint)
 
         if (composingDisplay.isEmpty() && candidates.isEmpty()) {
             val fm = idlePaint.fontMetrics
             val cy = height * 0.5f - (fm.ascent + fm.descent) * 0.5f
-            canvas.drawText("LiquidIME  ·  全量离线词库  ·  0 联网权限", 16f * density, cy, idlePaint)
+            canvas.drawText("LiquidIME  ·  全量离线词库  ·  0 联网权限", 18f * density, cy, idlePaint)
         } else {
             val actionW = actionZoneWidth()
             val clipRight = (width - actionW).coerceAtLeast(0f)
@@ -216,7 +229,7 @@ class CandidateBarView(context: Context) : View(context), Choreographer.FrameCal
             canvas.save()
             canvas.clipRect(0f, 0f, clipRight, height.toFloat())
             if (composingDisplay.isNotEmpty()) {
-                canvas.drawText(composingDisplay, 14f * density, 13.5f * density, pinyinPaint)
+                canvas.drawText(composingDisplay, 16f * density, 14f * density, pinyinPaint)
             }
             val rowCenterY = if (composingDisplay.isNotEmpty()) height * 0.68f else height * 0.52f
             for (i in candidates.indices) {
@@ -231,19 +244,22 @@ class CandidateBarView(context: Context) : View(context), Choreographer.FrameCal
             canvas.restore()
 
             if (actionW > 0f) {
-                canvas.drawRect(clipRight, 1f, width.toFloat(), height.toFloat(), actionBgPaint)
-                canvas.drawLine(clipRight, 8f * density, clipRight, height - 8f * density, dividerPaint)
+                canvas.drawRect(clipRight, 0f, width.toFloat(), height.toFloat(), actionBgPaint)
+                canvas.drawLine(clipRight, 10f * density, clipRight, height - 10f * density, dividerPaint)
 
                 val fm = actionIconPaint.fontMetrics
                 val cy = height * 0.5f - (fm.ascent + fm.descent) * 0.5f
-                if (actionW > expandBtnWidth + 1f) {
-                    val clearCx = clipRight + clearBtnWidth * 0.5f
-                    canvas.drawText("✕", clearCx, cy, actionIconPaint)
-                }
+                val clearCx = clipRight + clearBtnWidth * 0.5f
+                canvas.drawText("✕", clearCx, cy, actionIconPaint)
+
                 val expandCx = width - expandBtnWidth * 0.5f
                 canvas.drawText(if (isExpanded) "⌃" else "⌄", expandCx, cy, actionIconPaint)
             }
         }
+        canvas.restore()
+
+        // Crisp rounded top glass rim catchlight
+        canvas.drawPath(sheetPath, topRimPaint)
 
         val alpha = lensAlpha.value.coerceIn(0f, 1f)
         if (alpha > 0.002f) {
@@ -344,7 +360,7 @@ class CandidateBarView(context: Context) : View(context), Choreographer.FrameCal
                 if (downX >= actionLeft && event.x >= actionLeft) {
                     if (event.x >= width - expandBtnWidth) {
                         listener?.onToggleExpandCandidates()
-                    } else if (actionW > expandBtnWidth + 1f) {
+                    } else {
                         listener?.onClearComposingRequested()
                     }
                     return true

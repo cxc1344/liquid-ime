@@ -98,7 +98,7 @@ class MainActivity : Activity() {
             setTextColor(if (isDark) 0xFFF8FAFC.toInt() else 0xFF0F172A.toInt())
         }
         val subtitle = TextView(this).apply {
-            text = "v1.2 · 真·液态玻璃离线输入法 · 87,680 词库"
+            text = "v1.3 · 真·液态玻璃离线输入法 · 87,680 词库"
             textSize = 12.5f
             typeface = Typeface.MONOSPACE
             setTextColor(if (isDark) 0x9994A3B8.toInt() else 0x99475569.toInt())

@@ -11,15 +11,14 @@ android {
         applicationId = "io.liquidime.android"
         minSdk = 33 // Android 13+ required for AGSL RuntimeShader & RenderEffect
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.2.0"
+        versionCode = 14
+        versionName = "1.3.0"
     }
 
     androidResources {
         // Keep binary Trie & Bigram dictionaries uncompressed in APK for zero-copy mmap (< 5ms cold start)
         noCompress += listOf("bin")
     }
-
 
     signingConfigs {
         create("release") {

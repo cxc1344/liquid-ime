@@ -11,12 +11,13 @@ import android.view.WindowInsets
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import io.liquidime.android.engine.PinyinCandidate
+import io.liquidime.android.shader.LiquidGlassPrefs
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 /**
- * Unified input container combining [CandidateBarView] + ([LiquidKeyboardView] / [CandidateGridView]).
- *
- * Also renders the floating magnified lens glyph in [dispatchDraw] ABOVE [LiquidKeyboardView]
- * so foreground ink stays razor-sharp while the glass backdrop underneath refracts via AGSL.
+ * Unified input container combining [CandidateBarView] + ([LiquidKeyboardView] / [CandidateGridView])
+ * + dedicated translucent glass bottom chin clearing OriginOS's system IME bar (🌐 / ⌄).
  */
 class LiquidInputContainerView(context: Context) : LinearLayout(context) {
 
@@ -25,6 +26,8 @@ class LiquidInputContainerView(context: Context) : LinearLayout(context) {
     val candidateGrid = CandidateGridView(context).apply { visibility = View.GONE }
 
     private val density = resources.displayMetrics.density
+    private val bottomChin = View(context)
+
     private val bodySlot = object : FrameLayout(context) {
         private val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textAlign = Paint.Align.CENTER
@@ -62,16 +65,37 @@ class LiquidInputContainerView(context: Context) : LinearLayout(context) {
         bodySlot.addView(candidateGrid, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(bodySlot, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
+        // Dedicated bottom chin so OriginOS's 🌐 / ⌄ IME nav buttons never overlap bottom-row keys
+        val minChinPx = (42f * density).toInt()
+        addView(bottomChin, LayoutParams(LayoutParams.MATCH_PARENT, minChinPx))
+        updateBottomChinColor()
+
         keyboardView.onLensOverlayChanged = { bodySlot.invalidate() }
 
-        setOnApplyWindowInsetsListener { v, insets ->
+        setOnApplyWindowInsetsListener { _, insets ->
             val navBottom = insets.getInsets(WindowInsets.Type.navigationBars()).bottom
-            v.setPadding(0, 0, 0, navBottom)
+            val targetH = max(minChinPx, navBottom)
+            if (bottomChin.layoutParams.height != targetH) {
+                bottomChin.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, targetH)
+            }
             insets
         }
     }
 
+    private fun updateBottomChinColor() {
+        val isDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val tint = LiquidGlassPrefs.getTint(context)
+        val color = if (isDark) {
+            Color.argb((46 + tint * 124).roundToInt().coerceIn(40, 185), 14, 18, 28)
+        } else {
+            Color.argb((64 + tint * 130).roundToInt().coerceIn(55, 205), 232, 238, 248)
+        }
+        bottomChin.setBackgroundColor(color)
+    }
+
     fun refreshGlassPreferences() {
+        updateBottomChinColor()
         candidateBar.refreshGlassPreferences()
         keyboardView.refreshGlassPreferences()
         candidateGrid.refreshGlassPreferences()

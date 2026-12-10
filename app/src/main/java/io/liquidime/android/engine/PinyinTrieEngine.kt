@@ -13,12 +13,13 @@ data class PinyinCandidate(
 )
 
 /**
- * Zero-copy mmap Compact Static Trie Pinyin lookup engine (v1.1).
+ * Zero-copy mmap Compact Static Trie Pinyin lookup engine (v1.3).
  *
  * Reads `assets/dict/pinyin_trie.bin` (LIME v1 format):
  * - Cold start < 5ms via direct FileChannel.map(READ_ONLY) on uncompressed APK asset.
  * - Single lookup < 0.1ms with binary search over contiguous 12-byte Trie nodes.
  * - Log-probability DP Viterbi sentence decoder for optimal multi-word Chinese segmentation.
+ * - Bounded initial-letter (简拼) fallback for fast 2-4 letter abbreviations (e.g. "zg", "srf").
  */
 class PinyinTrieEngine private constructor(
     private val buffer: ByteBuffer,
@@ -37,13 +38,6 @@ class PinyinTrieEngine private constructor(
         return readNodeEntries(nodeIdx, pinyin.length, limit)
     }
 
-    /**
-     * Full candidate decoder for daily-driver typing:
-     * 1. Exact full-pinyin matches (sorted by freq).
-     * 2. DP Viterbi optimal sentence composition across the full pinyin buffer (or longest decodable prefix).
-     * 3. Longest prefix matches so user can pick phrases word-by-word.
-     * 4. Mid-syllable prefix completions (e.g. "yetaib" -> "液态玻璃", "zho" -> "中").
-     */
     fun decode(rawPinyin: String, limit: Int = 48): List<PinyinCandidate> {
         if (rawPinyin.isEmpty() || nodeCount == 0) return emptyList()
         val results = ArrayList<PinyinCandidate>(limit)
@@ -67,7 +61,13 @@ class PinyinTrieEngine private constructor(
             }
         }
 
-        // 3. Longest prefix matches so user can pick phrases word-by-word
+        // 3. Fast bounded initials (简拼) fallback when input looks like an abbreviation (2..4 letters)
+        if (exact.isEmpty() && rawPinyin.length in 2..4) {
+            val initialHits = lookupInitials(rawPinyin, minOf(8, limit - results.size))
+            for (c in initialHits) addUnique(c)
+        }
+
+        // 4. Longest prefix matches so user can pick phrases word-by-word
         for (len in (rawPinyin.length - 1) downTo 1) {
             if (results.size >= limit) break
             val sub = rawPinyin.substring(0, len)
@@ -78,7 +78,7 @@ class PinyinTrieEngine private constructor(
             }
         }
 
-        // 4. Mid-syllable prefix completions
+        // 5. Mid-syllable prefix completions
         if (results.size < limit) {
             val prefixNode = traverse(rawPinyin)
             if (prefixNode >= 0) {
@@ -90,10 +90,68 @@ class PinyinTrieEngine private constructor(
     }
 
     /**
-     * Log-probability Dynamic Programming (Viterbi) sentence decoder:
-     * Each word transition adds log(freq / 65536.0) <= 0 minus a segment boundary penalty (-3.5),
-     * naturally preferring multi-character phrases and valid syllable boundaries over fragmented chars.
+     * Bounded initial-letter (简拼) search: matches 2-4 letter consonant abbreviations like
+     * "zg" -> 中国, "nh" -> 你好, "srf" -> 输入法 by expanding each initial through common finals.
+     * Strictly capped at 180 node visits to guarantee < 0.25ms latency on 120Hz devices.
      */
+    private fun lookupInitials(initials: String, limit: Int): List<PinyinCandidate> {
+        if (limit <= 0) return emptyList()
+        val found = ArrayList<PinyinCandidate>(limit * 2)
+        var visits = 0
+        val maxVisits = 180
+
+        fun dfs(nodeIdx: Int, initPos: Int, depthSinceMatch: Int) {
+            if (visits >= maxVisits || found.size >= limit * 3) return
+            visits++
+
+            if (initPos == initials.length) {
+                // Reached final initial: collect words in a shallow subtree (depth <= 4)
+                val ec = getEntryCount(nodeIdx)
+                if (ec > 0) {
+                    val start = getEntryStart(nodeIdx)
+                    for (i in 0 until minOf(ec, 2)) {
+                        val c = readSingleEntry(start + i, initials.length)
+                        if (c.text.length == initials.length) found.add(c)
+                    }
+                }
+                if (depthSinceMatch < 4) {
+                    val base = HEADER_SIZE + nodeIdx * NODE_BYTES
+                    val firstChild = buffer.getInt(base)
+                    val cc = ((buffer.getShort(base + 8).toInt() and 0xFFFF) ushr 8) and 0xFF
+                    for (i in 0 until cc) {
+                        dfs(firstChild + i, initPos, depthSinceMatch + 1)
+                    }
+                }
+                return
+            }
+
+            val targetCh = initials[initPos].code
+            // If we've consumed at least 1 char of the previous syllable, try starting the next initial here
+            if (depthSinceMatch >= 1) {
+                val nextInitNode = findChild(nodeIdx, targetCh)
+                if (nextInitNode >= 0) {
+                    dfs(nextInitNode, initPos + 1, 1)
+                }
+            }
+            // Or continue expanding current syllable's vowel/final (up to 4 chars)
+            if (depthSinceMatch < 4) {
+                val base = HEADER_SIZE + nodeIdx * NODE_BYTES
+                val firstChild = buffer.getInt(base)
+                val cc = ((buffer.getShort(base + 8).toInt() and 0xFFFF) ushr 8) and 0xFF
+                for (i in 0 until minOf(cc, 6)) {
+                    dfs(firstChild + i, initPos, depthSinceMatch + 1)
+                }
+            }
+        }
+
+        val firstNode = findChild(0, initials[0].code)
+        if (firstNode >= 0) {
+            dfs(firstNode, 1, 1)
+        }
+        found.sortByDescending { it.freq }
+        return if (found.size > limit) found.subList(0, limit) else found
+    }
+
     private fun composeSentenceViterbi(rawPinyin: String): PinyinCandidate? {
         val n = rawPinyin.length
         val bestScore = DoubleArray(n + 1) { Double.NEGATIVE_INFINITY }

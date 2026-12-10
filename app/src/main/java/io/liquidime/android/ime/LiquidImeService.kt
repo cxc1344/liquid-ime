@@ -3,6 +3,7 @@ package io.liquidime.android.ime
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.inputmethodservice.InputMethodService
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
@@ -23,9 +24,11 @@ import io.liquidime.android.keyboard.ShiftState
 import kotlin.math.abs
 
 /**
- * v1.2 InputMethodService for LiquidIME:
- * - Enables real-time behind-window SurfaceFlinger blur (`FLAG_BLUR_BEHIND` + `blurBehindRadius`)
- *   so the translucent Liquid Glass keyboard genuinely refracts & reveals the app underneath.
+ * v1.3.0 InputMethodService for LiquidIME:
+ * - Dynamic Enter key label ("发送"/"搜索"/"完成"/"前往"/"下一项"/"↵").
+ * - Top-row long-press direct digit input (`onCommitDigit`).
+ * - English double-space -> ". " smart period.
+ * - Strictly localized `setBackgroundBlurRadius(48)` on WRAP_CONTENT bottom window.
  */
 class LiquidImeService : InputMethodService(),
     LiquidKeyboardView.OnKeyActionListener,
@@ -46,6 +49,7 @@ class LiquidImeService : InputMethodService(),
     private var isPredictionMode: Boolean = false
     private var lastCommittedWord: String? = null
     private var isChineseMode: Boolean = true
+    private var lastEnglishSpaceMs: Long = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -81,17 +85,20 @@ class LiquidImeService : InputMethodService(),
         configureGlassImeWindow()
         containerView?.refreshGlassPreferences()
         currentImeAction = info?.imeOptions?.and(EditorInfo.IME_MASK_ACTION) ?: EditorInfo.IME_ACTION_NONE
+        containerView?.keyboardView?.setImeAction(currentImeAction)
         lastCommittedWord = null
+        lastEnglishSpaceMs = 0L
         clearComposing(refreshPrediction = true)
     }
 
     private fun configureGlassImeWindow() {
         val w = window?.window ?: return
+        w.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+        w.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        w.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT)
+        w.setGravity(Gravity.BOTTOM)
         w.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        w.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-        w.attributes = w.attributes.also { lp ->
-            lp.blurBehindRadius = 42
-        }
+        w.setBackgroundBlurRadius(48)
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
@@ -126,23 +133,27 @@ class LiquidImeService : InputMethodService(),
     }
 
     override fun onClearComposingRequested() {
+        hapticEngine.performModifierTap()
         onClearComposingGesture()
     }
 
     override fun onGridClearComposingRequested() {
+        hapticEngine.performModifierTap()
         onClearComposingGesture()
     }
 
     override fun onClearComposingGesture() {
         if (composingPinyin.isNotEmpty()) {
-            clearComposing(refreshPrediction = true)
+            clearComposing(refreshPrediction = false)
         } else {
             containerView?.setGridExpanded(false)
+            clearPredictions()
         }
     }
 
     override fun onLanguageModeChanged(isChineseMode: Boolean) {
         this.isChineseMode = isChineseMode
+        lastEnglishSpaceMs = 0L
         if (!isChineseMode && composingPinyin.isNotEmpty()) {
             currentInputConnection?.commitText(composingPinyin.toString(), 1)
             clearComposing(refreshPrediction = false)
@@ -164,9 +175,21 @@ class LiquidImeService : InputMethodService(),
         refreshNextWordPredictions()
     }
 
+    override fun onCommitDigit(digit: Char) {
+        val ic = currentInputConnection ?: return
+        if (composingPinyin.isNotEmpty()) {
+            commitTopCandidateOrRaw()
+        }
+        ic.commitText(digit.toString(), 1)
+        lastCommittedWord = null
+        clearPredictions()
+    }
+
     override fun onCommitKey(key: KeyItem, shiftState: ShiftState, isChineseMode: Boolean) {
         this.isChineseMode = isChineseMode
         val ic = currentInputConnection ?: return
+        if (key.code != KeyCode.SPACE) lastEnglishSpaceMs = 0L
+
         when (key.code) {
             KeyCode.CHAR -> {
                 val ch = key.primaryChar
@@ -198,6 +221,19 @@ class LiquidImeService : InputMethodService(),
             KeyCode.SPACE -> {
                 if (composingPinyin.isNotEmpty()) {
                     commitTopCandidateOrRaw()
+                } else if (!isChineseMode) {
+                    val now = System.currentTimeMillis()
+                    val before = ic.getTextBeforeCursor(2, 0)?.toString() ?: ""
+                    if (now - lastEnglishSpaceMs < 320L && before.length == 2 && before[1] == ' ' && before[0].isLetterOrDigit()) {
+                        ic.deleteSurroundingText(1, 0)
+                        ic.commitText(". ", 1)
+                        lastEnglishSpaceMs = 0L
+                    } else {
+                        ic.commitText(" ", 1)
+                        lastEnglishSpaceMs = now
+                    }
+                    lastCommittedWord = null
+                    clearPredictions()
                 } else {
                     ic.commitText(" ", 1)
                     lastCommittedWord = null

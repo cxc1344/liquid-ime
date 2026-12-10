@@ -46,5 +46,29 @@
     "what": "Added adaptive vector app icon (ic_launcher/ic_launcher_round with Liquid Glass squircle lens + L glyph), LiquidGlassPrefs (Clear<->Default<->Tinted slider + OpticalProfile persistence), and rebuilt MainActivity + LiquidLensPlaygroundView per taste-engine liquid-glass-ios27 spec (architectural hairline grid backdrop, glass capsules, transparency slider, vivo OriginOS status pills); bumped to v1.2.0 (versionCode 12).",
     "why": "Address missing app logo and redesign the plain Android UI into an authentic iOS 27 Liquid Glass interface matching taste-engine v5.1.",
     "verification": "Validated all 8 XML files (including adaptive icons and vector drawables), AGSL uniforms, and packaged LiquidIME-v1.2.0-source.zip."
+  },
+  {
+    "index": 7,
+    "timestamp": "2026-12-10T23:09:36.004032+08:00",
+    "step": "7_fix_fullscreen_blur_and_originos_chin",
+    "what": "Replaced FLAG_BLUR_BEHIND with window.setBackgroundBlurRadius(56) + clearFlags(FLAG_BLUR_BEHIND) in LiquidImeService; added dedicated 42dp+ translucent glass bottom chin in LiquidInputContainerView; bumped to v1.2.1 (versionCode 13).",
+    "why": "Fix two visual defects observed on vivo OriginOS screenshot 1000329791.jpg: (1) FLAG_BLUR_BEHIND blurred the entire upper app screen above the keyboard, and (2) OriginOS system globe/dismiss buttons overlapped the bottom row keys.",
+    "verification": "Confirmed FLAG_BLUR_BEHIND is explicitly cleared and replaced by window-scoped setBackgroundBlurRadius(56), and bottom chin enforces >=42dp clearance."
+  },
+  {
+    "index": 8,
+    "timestamp": "2026-12-10T23:10:23.983419+08:00",
+    "step": "8_dismiss_predictions_and_strict_wrap_blur",
+    "what": "Enabled the ✕ dismiss button in CandidateBarView during ✦ 预测 prediction mode (calling clearPredictions() in LiquidImeService) and enforced WRAP_CONTENT + Gravity.BOTTOM on the IME window so setBackgroundBlurRadius(48) never leaks into the chat UI above.",
+    "why": "Directly address user feedback from 1000329793.jpg: keep chat UI completely unblurred, reserve OriginOS bottom bar space, and let user dismiss predictions with one tap.",
+    "verification": "Verified CandidateBarView.actionZoneWidth() always allocates clearBtnWidth+expandBtnWidth when candidates are shown, and LiquidImeService sets WRAP_CONTENT + Gravity.BOTTOM + clearFlags(FLAG_BLUR_BEHIND)."
+  },
+  {
+    "index": 9,
+    "timestamp": "2026-12-10T23:15:41.033798+08:00",
+    "step": "9_v130_ux_optics_and_initials_polish",
+    "what": "Added bounded initial-letter (简拼, 2-4 chars, max 180 visits) fallback in PinyinTrieEngine; added 18dp rounded top glass sheet silhouette + specular top rim in CandidateBarView; refined per-key uniform glass rim, top-edge specular catchlight, and pressed luminous boost in LiquidKeyboardView; added dynamic Enter IME action labels (发送/搜索/完成/前往/下一项/↵), top-row q..p 1..0 corner hints with 280ms long-press direct digit input (onCommitDigit), and English double-space (<320ms) period shortcut in LiquidImeService; updated MainActivity subtitle, README.md, and bumped versionCode=14 / versionName=1.3.0.",
+    "why": "Elevate daily-driver typing speed (简拼, long-press digits, dynamic Enter, double-space period) and refine iOS 27 Liquid Glass optical finish (floating 18dp top sheet + uniform per-key specular rims) without violating any volume, privacy, or 120Hz redlines.",
+    "verification": "Validated 8/8 XML files, 15/15 AGSL shader uniforms across all 3 views, 0 RenderNode imports, 20/20 Kotlin files brace-balanced, manifest network permission removal, and 100% numeric parity between pinyin_trie.bin (4,106,925B / 226,016 nodes / 87,680 entries), bigram.bin (321,501B / 7,258 keys / 22,800 edges), and README.md."
   }
 ]

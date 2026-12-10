@@ -1,9 +1,10 @@
-.gradle/
-build/
-app/build/
-.idea/
 *.iml
-local.properties
+.gradle/
+/local.properties
+/.idea/
 .DS_Store
-*.apk
-*.aab
+/build/
+/app/build/
+captures/
+.externalNativeBuild/
+.cxx/

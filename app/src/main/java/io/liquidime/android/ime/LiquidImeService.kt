@@ -1,5 +1,6 @@
 package io.liquidime.android.ime
 
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.inputmethodservice.InputMethodService
@@ -8,6 +9,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
+import io.liquidime.android.engine.ClipboardStore
 import io.liquidime.android.engine.NextWordPredictor
 import io.liquidime.android.engine.PinyinCandidate
 import io.liquidime.android.engine.PinyinSegmenter
@@ -16,30 +18,41 @@ import io.liquidime.android.engine.StaticBigramEngine
 import io.liquidime.android.engine.UserLearningDb
 import io.liquidime.android.keyboard.CandidateBarView
 import io.liquidime.android.keyboard.CandidateGridView
+import io.liquidime.android.keyboard.ClipboardPanelView
+import io.liquidime.android.keyboard.EmojiPanelView
 import io.liquidime.android.keyboard.KeyCode
 import io.liquidime.android.keyboard.KeyItem
+import io.liquidime.android.keyboard.LiquidEditPanelView
 import io.liquidime.android.keyboard.LiquidInputContainerView
 import io.liquidime.android.keyboard.LiquidKeyboardView
 import io.liquidime.android.keyboard.ShiftState
+import io.liquidime.android.keyboard.ToolPanelView
+import io.liquidime.android.shader.LiquidGlassPrefs
+import io.liquidime.android.ui.MainActivity
 import kotlin.math.abs
 
 /**
- * v1.3.0 InputMethodService for LiquidIME:
- * - Dynamic Enter key label ("发送"/"搜索"/"完成"/"前往"/"下一项"/"↵").
- * - Top-row long-press direct digit input (`onCommitDigit`).
- * - English double-space -> ". " smart period.
- * - Strictly localized `setBackgroundBlurRadius(48)` on WRAP_CONTENT bottom window.
+ * v1.4.0 InputMethodService for LiquidIME (WeType-inspired UX + Forgiving Pinyin Engine):
+ * - WeType-level fuzzy pinyin & multi-strategy typo correction (打反/多打/邻键误触/简拼混拼).
+ * - Offline Emoji Panel, Clipboard & Quick Phrases Drawer, 4x2 Tool Grid, Cursor Edit Pad,
+ *   One-Handed Mode (Full/Right/Left), and 3-step Keyboard Height Tuner.
+ * - Strictly localized `setBackgroundBlurRadius(48)` on WRAP_CONTENT bottom window (OriginOS safe).
  */
 class LiquidImeService : InputMethodService(),
     LiquidKeyboardView.OnKeyActionListener,
     CandidateBarView.OnCandidateListener,
-    CandidateGridView.OnGridActionListener {
+    CandidateGridView.OnGridActionListener,
+    EmojiPanelView.Listener,
+    ClipboardPanelView.Listener,
+    ToolPanelView.Listener,
+    LiquidEditPanelView.Listener {
 
     private lateinit var hapticEngine: HapticEngine
     private lateinit var pinyinEngine: PinyinTrieEngine
     private lateinit var staticBigram: StaticBigramEngine
     private lateinit var userLearningDb: UserLearningDb
     private lateinit var predictor: NextWordPredictor
+    private lateinit var clipboardStore: ClipboardStore
 
     private var containerView: LiquidInputContainerView? = null
     private var currentImeAction: Int = EditorInfo.IME_ACTION_NONE
@@ -58,23 +71,31 @@ class LiquidImeService : InputMethodService(),
         staticBigram = StaticBigramEngine.loadFromAssets(this)
         userLearningDb = UserLearningDb(this)
         predictor = NextWordPredictor(staticBigram, userLearningDb)
+        clipboardStore = ClipboardStore(this)
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        if (::userLearningDb.isInitialized) {
-            userLearningDb.shutdown()
-        }
+        if (::userLearningDb.isInitialized) userLearningDb.shutdown()
+        if (::clipboardStore.isInitialized) clipboardStore.shutdown()
     }
 
     override fun onEvaluateFullscreenMode(): Boolean = false
 
     override fun onCreateInputView(): View {
         configureGlassImeWindow()
-        val view = LiquidInputContainerView(this).apply {
+        val view = LiquidInputContainerView(this, clipboardStore).apply {
             keyboardView.listener = this@LiquidImeService
             candidateBar.listener = this@LiquidImeService
             candidateGrid.listener = this@LiquidImeService
+            emojiPanel.listener = this@LiquidImeService
+            clipboardPanel.listener = this@LiquidImeService
+            toolPanel.listener = this@LiquidImeService
+            editPanel.listener = this@LiquidImeService
+            onOneHandModeChanged = {
+                hapticEngine.performModifierTap()
+                setActivePanel(activePanel)
+            }
         }
         containerView = view
         return view
@@ -83,7 +104,9 @@ class LiquidImeService : InputMethodService(),
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         configureGlassImeWindow()
+        clipboardStore.captureCurrentClipboard()
         containerView?.refreshGlassPreferences()
+        containerView?.setActivePanel(LiquidInputContainerView.ActivePanel.KEYBOARD)
         currentImeAction = info?.imeOptions?.and(EditorInfo.IME_MASK_ACTION) ?: EditorInfo.IME_ACTION_NONE
         containerView?.keyboardView?.setImeAction(currentImeAction)
         lastCommittedWord = null
@@ -146,9 +169,139 @@ class LiquidImeService : InputMethodService(),
         if (composingPinyin.isNotEmpty()) {
             clearComposing(refreshPrediction = false)
         } else {
-            containerView?.setGridExpanded(false)
+            containerView?.setActivePanel(LiquidInputContainerView.ActivePanel.KEYBOARD)
             clearPredictions()
         }
+    }
+
+    override fun onToolbarAction(action: CandidateBarView.ToolbarAction) {
+        val container = containerView ?: return
+        hapticEngine.performModifierTap()
+        when (action) {
+            CandidateBarView.ToolbarAction.TOOLS -> togglePanel(LiquidInputContainerView.ActivePanel.TOOLS)
+            CandidateBarView.ToolbarAction.EMOJI -> togglePanel(LiquidInputContainerView.ActivePanel.EMOJI)
+            CandidateBarView.ToolbarAction.CLIPBOARD -> {
+                container.clipboardPanel.openTab(phrases = false)
+                togglePanel(LiquidInputContainerView.ActivePanel.CLIPBOARD)
+            }
+            CandidateBarView.ToolbarAction.EDIT_PAD -> togglePanel(LiquidInputContainerView.ActivePanel.EDIT_PAD)
+            CandidateBarView.ToolbarAction.ONE_HAND -> cycleOneHandMode()
+            CandidateBarView.ToolbarAction.HIDE_KEYBOARD -> requestHideSelf(0)
+        }
+    }
+
+    override fun onEmojiKeyPressed() {
+        if (composingPinyin.isNotEmpty()) {
+            commitTopCandidateOrRaw()
+        }
+        togglePanel(LiquidInputContainerView.ActivePanel.EMOJI)
+    }
+
+    override fun onEmojiSelected(emoji: String) {
+        hapticEngine.performKeyTap()
+        currentInputConnection?.commitText(emoji, 1)
+        lastCommittedWord = null
+    }
+
+    override fun onEmojiBackspace() {
+        hapticEngine.performKeyTap()
+        deleteOneCommittedUnit()
+    }
+
+    override fun onEmojiClose() {
+        hapticEngine.performModifierTap()
+        containerView?.setActivePanel(LiquidInputContainerView.ActivePanel.KEYBOARD)
+    }
+
+    override fun onClipboardInsert(text: String) {
+        hapticEngine.performModifierTap()
+        currentInputConnection?.commitText(text, 1)
+        lastCommittedWord = null
+        containerView?.setActivePanel(LiquidInputContainerView.ActivePanel.KEYBOARD)
+    }
+
+    override fun onClipboardClose() {
+        hapticEngine.performModifierTap()
+        containerView?.setActivePanel(LiquidInputContainerView.ActivePanel.KEYBOARD)
+    }
+
+    override fun onToolAction(action: ToolPanelView.ToolAction) {
+        val container = containerView ?: return
+        hapticEngine.performModifierTap()
+        when (action) {
+            ToolPanelView.ToolAction.OPEN_EMOJI -> container.setActivePanel(LiquidInputContainerView.ActivePanel.EMOJI)
+            ToolPanelView.ToolAction.OPEN_CLIPBOARD -> {
+                container.clipboardPanel.openTab(phrases = false)
+                container.setActivePanel(LiquidInputContainerView.ActivePanel.CLIPBOARD)
+            }
+            ToolPanelView.ToolAction.OPEN_PHRASES -> {
+                container.clipboardPanel.openTab(phrases = true)
+                container.setActivePanel(LiquidInputContainerView.ActivePanel.CLIPBOARD)
+            }
+            ToolPanelView.ToolAction.OPEN_EDIT_PAD -> container.setActivePanel(LiquidInputContainerView.ActivePanel.EDIT_PAD)
+            ToolPanelView.ToolAction.CYCLE_ONE_HAND -> {
+                cycleOneHandMode()
+                container.toolPanel.rebuildGrid()
+            }
+            ToolPanelView.ToolAction.CYCLE_HEIGHT -> {
+                val next = (LiquidGlassPrefs.getHeightPreset(this) + 1) % 3
+                LiquidGlassPrefs.setHeightPreset(this, next)
+                container.refreshGlassPreferences()
+            }
+            ToolPanelView.ToolAction.TOGGLE_FUZZY_TYPO -> {
+                val next = !LiquidGlassPrefs.isFuzzyCorrectionEnabled(this)
+                LiquidGlassPrefs.setFuzzyCorrectionEnabled(this, next)
+                container.toolPanel.rebuildGrid()
+            }
+            ToolPanelView.ToolAction.OPEN_SETTINGS -> {
+                val intent = Intent(this, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(intent)
+                requestHideSelf(0)
+            }
+            ToolPanelView.ToolAction.CLOSE_PANEL -> container.setActivePanel(LiquidInputContainerView.ActivePanel.KEYBOARD)
+        }
+    }
+
+    override fun onEditAction(action: LiquidEditPanelView.EditAction) {
+        val ic = currentInputConnection ?: return
+        hapticEngine.performKeyTap()
+        when (action) {
+            LiquidEditPanelView.EditAction.LEFT -> sendDpad(KeyEvent.KEYCODE_DPAD_LEFT)
+            LiquidEditPanelView.EditAction.RIGHT -> sendDpad(KeyEvent.KEYCODE_DPAD_RIGHT)
+            LiquidEditPanelView.EditAction.UP -> sendDpad(KeyEvent.KEYCODE_DPAD_UP)
+            LiquidEditPanelView.EditAction.DOWN -> sendDpad(KeyEvent.KEYCODE_DPAD_DOWN)
+            LiquidEditPanelView.EditAction.SELECT_ALL -> ic.performContextMenuAction(android.R.id.selectAll)
+            LiquidEditPanelView.EditAction.COPY -> ic.performContextMenuAction(android.R.id.copy)
+            LiquidEditPanelView.EditAction.PASTE -> ic.performContextMenuAction(android.R.id.paste)
+            LiquidEditPanelView.EditAction.CUT -> ic.performContextMenuAction(android.R.id.cut)
+            LiquidEditPanelView.EditAction.BACKSPACE -> deleteOneCommittedUnit()
+            LiquidEditPanelView.EditAction.CLOSE -> containerView?.setActivePanel(LiquidInputContainerView.ActivePanel.KEYBOARD)
+        }
+    }
+
+    private fun togglePanel(target: LiquidInputContainerView.ActivePanel) {
+        val container = containerView ?: return
+        val next = if (container.activePanel == target) {
+            LiquidInputContainerView.ActivePanel.KEYBOARD
+        } else {
+            target
+        }
+        container.setActivePanel(next)
+    }
+
+    private fun cycleOneHandMode() {
+        val next = (LiquidGlassPrefs.getOneHandMode(this) + 1) % 3
+        LiquidGlassPrefs.setOneHandMode(this, next)
+        containerView?.applyOneHandLayout()
+        containerView?.setActivePanel(containerView?.activePanel ?: LiquidInputContainerView.ActivePanel.KEYBOARD)
+    }
+
+    private fun sendDpad(keyCode: Int) {
+        val ic = currentInputConnection ?: return
+        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
     }
 
     override fun onLanguageModeChanged(isChineseMode: Boolean) {
@@ -165,13 +318,9 @@ class LiquidImeService : InputMethodService(),
     }
 
     override fun onCursorMove(deltaSteps: Int) {
-        val ic = currentInputConnection ?: return
         if (composingPinyin.isNotEmpty()) return
         val keyCode = if (deltaSteps > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
-        repeat(abs(deltaSteps)) {
-            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
-            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
-        }
+        repeat(abs(deltaSteps)) { sendDpad(keyCode) }
         refreshNextWordPredictions()
     }
 
@@ -332,7 +481,8 @@ class LiquidImeService : InputMethodService(),
         val formatted = PinyinSegmenter.formatDisplay(raw)
         ic?.setComposingText(formatted, 1)
 
-        val decoded = pinyinEngine.decode(raw, limit = 64)
+        val fuzzyOn = LiquidGlassPrefs.isFuzzyCorrectionEnabled(this)
+        val decoded = pinyinEngine.decode(raw, limit = 64, fuzzyAndTypoEnabled = fuzzyOn)
         currentCandidates = predictor.rerankWithUserHistory(decoded)
         containerView?.setCandidatesState(formatted, currentCandidates)
     }
@@ -359,7 +509,7 @@ class LiquidImeService : InputMethodService(),
     private fun clearComposing(refreshPrediction: Boolean) {
         composingPinyin.setLength(0)
         currentInputConnection?.finishComposingText()
-        containerView?.setGridExpanded(false)
+        containerView?.setActivePanel(LiquidInputContainerView.ActivePanel.KEYBOARD)
         if (refreshPrediction) {
             refreshNextWordPredictions()
         } else {

@@ -1,8 +1,9 @@
 package io.liquidime.android.keyboard
 
 /**
- * 26-key QWERTY layout with bottom-row quick punctuation (， / 。 in Chinese, , / . in English)
- * and Voronoi nearest-key anti-mistouch resolver.
+ * WeType-inspired 26-key QWERTY layout (1000329865.jpg):
+ * Bottom row: [123] [☺] [，/。] [Space] [中/英] [Enter]
+ * - Tapping [，/。] inserts `，` (or `,` in English); long-pressing inserts `。` (or `.`).
  */
 class QwertyLayout {
 
@@ -16,11 +17,11 @@ class QwertyLayout {
         },
         listOf(
             KeyItem(KeyCode.SYMBOLS, label = "123", weight = 1.15f, isFunctional = true),
-            KeyItem(KeyCode.LANGUAGE, label = "中", weight = 1.0f, isFunctional = true),
-            KeyItem(KeyCode.COMMA, label = "，", weight = 0.85f, isFunctional = false),
-            KeyItem(KeyCode.SPACE, primaryChar = ' ', label = "中文 · 拼音", weight = 3.85f, isFunctional = false),
-            KeyItem(KeyCode.PERIOD, label = "。", weight = 0.85f, isFunctional = false),
-            KeyItem(KeyCode.ENTER, label = "↵", weight = 1.60f, isFunctional = true)
+            KeyItem(KeyCode.EMOJI, label = "☺", weight = 0.95f, isFunctional = true),
+            KeyItem(KeyCode.COMMA, label = "，", weight = 0.90f, isFunctional = false),
+            KeyItem(KeyCode.SPACE, primaryChar = ' ', label = "中文 · 拼音", weight = 3.65f, isFunctional = false),
+            KeyItem(KeyCode.LANGUAGE, label = "中/英", weight = 1.05f, isFunctional = true),
+            KeyItem(KeyCode.ENTER, label = "换行", weight = 1.60f, isFunctional = true)
         )
     )
 

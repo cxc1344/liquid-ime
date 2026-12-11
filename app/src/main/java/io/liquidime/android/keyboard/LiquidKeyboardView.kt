@@ -45,6 +45,7 @@ class LiquidKeyboardView(context: Context) : View(context), Choreographer.FrameC
         fun onClearComposingGesture()
         fun onCursorMove(deltaSteps: Int)
         fun onLanguageModeChanged(isChineseMode: Boolean)
+        fun onEmojiKeyPressed()
     }
 
     var listener: OnKeyActionListener? = null
@@ -58,7 +59,7 @@ class LiquidKeyboardView(context: Context) : View(context), Choreographer.FrameC
     private var keyboardMode = KeyboardMode.ALPHA
     private var shiftState = ShiftState.OFF
     private var isChineseMode = true
-    private var imeActionLabel = "↵"
+    private var imeActionLabel = "换行"
     private var lastShiftTapMs = 0L
 
     private var activeRows: List<List<KeyItem>> = qwertyLayout.rows
@@ -89,12 +90,18 @@ class LiquidKeyboardView(context: Context) : View(context), Choreographer.FrameC
     }
     private val longPressDigitRunnable = Runnable {
         val k = activeKey
-        if (keyboardMode == KeyboardMode.ALPHA && k != null && k.code == KeyCode.CHAR) {
-            val digit = TOP_ROW_DIGITS[k.primaryChar]
-            if (digit != null) {
+        if (keyboardMode == KeyboardMode.ALPHA && k != null) {
+            if (k.code == KeyCode.CHAR) {
+                val digit = TOP_ROW_DIGITS[k.primaryChar]
+                if (digit != null) {
+                    longPressDigitCommitted = true
+                    listener?.onKeyPressFeedback(isModifier = true)
+                    listener?.onCommitDigit(digit)
+                }
+            } else if (k.code == KeyCode.COMMA) {
                 longPressDigitCommitted = true
                 listener?.onKeyPressFeedback(isModifier = true)
-                listener?.onCommitDigit(digit)
+                listener?.onCommitDigit(if (isChineseMode) '。' else '.')
             }
         }
     }
@@ -133,7 +140,7 @@ class LiquidKeyboardView(context: Context) : View(context), Choreographer.FrameC
         typeface = Typeface.create("sans-serif", Typeface.NORMAL)
     }
     private val subDigitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textAlign = Paint.Align.RIGHT
+        textAlign = Paint.Align.CENTER
         typeface = Typeface.create("sans-serif", Typeface.NORMAL)
         textSize = 9.5f * density
     }
@@ -165,7 +172,7 @@ class LiquidKeyboardView(context: Context) : View(context), Choreographer.FrameC
             EditorInfo.IME_ACTION_GO -> "前往"
             EditorInfo.IME_ACTION_DONE -> "完成"
             EditorInfo.IME_ACTION_NEXT -> "下一项"
-            else -> "↵"
+            else -> "换行"
         }
         if (imeActionLabel != next) {
             imeActionLabel = next
@@ -175,6 +182,7 @@ class LiquidKeyboardView(context: Context) : View(context), Choreographer.FrameC
 
     fun refreshGlassPreferences() {
         applyThemeColors()
+        requestLayout()
         invalidate()
     }
 
@@ -242,7 +250,8 @@ class LiquidKeyboardView(context: Context) : View(context), Choreographer.FrameC
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), (244f * density).toInt())
+        val h = (LiquidGlassPrefs.getKeyboardHeightDp(context) * density).toInt()
+        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), h)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -307,17 +316,24 @@ class LiquidKeyboardView(context: Context) : View(context), Choreographer.FrameC
                 keyTopCatchlightPaint
             )
 
-            // 3. Top-row subtle corner digit hint (1..0 on q..p)
+            // 3. WeType-style centered micro-hints: 1..0 above q..p and 。/. above ，
             if (isAlpha && key.code == KeyCode.CHAR) {
                 val sub = TOP_ROW_DIGITS[key.primaryChar]
                 if (sub != null) {
                     canvas.drawText(
                         sub.toString(),
-                        key.bounds.right - 4.5f * density,
+                        key.centerX,
                         key.bounds.top + 11.5f * density,
                         subDigitPaint
                     )
                 }
+            } else if (isAlpha && key.code == KeyCode.COMMA) {
+                canvas.drawText(
+                    if (isChineseMode) "。" else ".",
+                    key.centerX,
+                    key.bounds.top + 12.5f * density,
+                    subDigitPaint
+                )
             }
 
             val label = if (key.code == KeyCode.ENTER) imeActionLabel else key.displayLabel(shiftState, isChineseMode)
@@ -347,6 +363,7 @@ class LiquidKeyboardView(context: Context) : View(context), Choreographer.FrameC
         val glyph = when {
             spaceGlideActive -> "⇄"
             longPressDigitCommitted && k.code == KeyCode.CHAR -> TOP_ROW_DIGITS[k.primaryChar]?.toString()
+            longPressDigitCommitted && k.code == KeyCode.COMMA -> if (isChineseMode) "。" else "."
             k.code == KeyCode.CHAR || k.code == KeyCode.COMMA || k.code == KeyCode.PERIOD ->
                 k.displayLabel(shiftState, isChineseMode)
             else -> null
@@ -442,7 +459,9 @@ class LiquidKeyboardView(context: Context) : View(context), Choreographer.FrameC
             spaceLastStepX = x
         } else if (hit.code == KeyCode.BACKSPACE) {
             backspaceDownX = x
-        } else if (keyboardMode == KeyboardMode.ALPHA && hit.code == KeyCode.CHAR && TOP_ROW_DIGITS.containsKey(hit.primaryChar)) {
+        } else if (keyboardMode == KeyboardMode.ALPHA &&
+            ((hit.code == KeyCode.CHAR && TOP_ROW_DIGITS.containsKey(hit.primaryChar)) || hit.code == KeyCode.COMMA)
+        ) {
             mainHandler.postDelayed(longPressDigitRunnable, 280L)
         }
 
@@ -586,6 +605,9 @@ class LiquidKeyboardView(context: Context) : View(context), Choreographer.FrameC
                 }
                 lastShiftTapMs = now
                 invalidate()
+            }
+            KeyCode.EMOJI -> {
+                listener?.onEmojiKeyPressed()
             }
             KeyCode.LANGUAGE -> {
                 isChineseMode = !isChineseMode

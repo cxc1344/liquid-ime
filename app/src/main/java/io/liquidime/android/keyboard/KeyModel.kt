@@ -8,6 +8,7 @@ enum class KeyCode {
     BACKSPACE,
     SYMBOLS,
     SYMBOLS_MORE,
+    EMOJI,
     LANGUAGE,
     COMMA,
     PERIOD,
@@ -40,7 +41,8 @@ class KeyItem(
             KeyCode.CHAR -> {
                 if (primaryChar in 'a'..'z' && shiftState != ShiftState.OFF) label.uppercase() else label
             }
-            KeyCode.LANGUAGE -> if (isChineseMode) "中" else "En"
+            KeyCode.EMOJI -> "☺"
+            KeyCode.LANGUAGE -> if (isChineseMode) "中/英" else "En/中"
             KeyCode.COMMA -> if (isChineseMode) "，" else ","
             KeyCode.PERIOD -> if (isChineseMode) "。" else "."
             KeyCode.SPACE -> if (isChineseMode) "中文 · 拼音" else "English"

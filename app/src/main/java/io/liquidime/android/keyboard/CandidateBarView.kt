@@ -23,17 +23,28 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * Translucent iOS 27 Floating Glass Sheet Candidate Bar (v1.3):
+ * Translucent iOS 27 Floating Glass Sheet Candidate Bar + WeType Quick Toolbar (v1.4):
  * - Rounded top corners (18dp) with continuous top specular catchlight rim.
- * - Always shows `✕` (dismiss/clear) + `⌄`/`⌃` (expand/collapse) when candidates or predictions exist.
+ * - Idle mode: 6-icon WeType-inspired Liquid Glass toolbar (工具 / 表情 / 剪贴板 / 编辑 / 单手 / 收起).
+ * - Composing / Prediction mode: scrollable candidates + `✕` dismiss + `⌄`/`⌃` expand.
  */
 class CandidateBarView(context: Context) : View(context), Choreographer.FrameCallback {
+
+    enum class ToolbarAction {
+        TOOLS,
+        EMOJI,
+        CLIPBOARD,
+        EDIT_PAD,
+        ONE_HAND,
+        HIDE_KEYBOARD
+    }
 
     interface OnCandidateListener {
         fun onCandidateSelected(candidate: PinyinCandidate)
         fun onCandidateHoverHaptic()
         fun onToggleExpandCandidates()
         fun onClearComposingRequested()
+        fun onToolbarAction(action: ToolbarAction)
     }
 
     var listener: OnCandidateListener? = null
@@ -42,6 +53,7 @@ class CandidateBarView(context: Context) : View(context), Choreographer.FrameCal
     private var composingDisplay: String = ""
     private var candidates: List<PinyinCandidate> = emptyList()
     private var isExpanded = false
+    private var activeToolbarSlot = -1
 
     private val itemLefts = FloatArray(64)
     private val itemRights = FloatArray(64)
@@ -78,6 +90,7 @@ class CandidateBarView(context: Context) : View(context), Choreographer.FrameCal
         0f, 0f
     )
     private val sheetRect = RectF()
+    private val pillRect = RectF()
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val topRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -86,6 +99,17 @@ class CandidateBarView(context: Context) : View(context), Choreographer.FrameCal
     }
     private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = 0.8f * density }
     private val actionBgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val toolbarPillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val toolbarActivePillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val toolbarPillStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 0.75f * density
+    }
+    private val toolbarIconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        textSize = 17.5f * density
+        textAlign = Paint.Align.CENTER
+    }
     private val actionIconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         textSize = 17f * density
@@ -105,10 +129,6 @@ class CandidateBarView(context: Context) : View(context), Choreographer.FrameCal
         textSize = 19f * density
         textAlign = Paint.Align.CENTER
     }
-    private val idlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        typeface = Typeface.create("sans-serif", Typeface.NORMAL)
-        textSize = 12.5f * density
-    }
 
     private val isDarkTheme: Boolean
         get() = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
@@ -117,6 +137,13 @@ class CandidateBarView(context: Context) : View(context), Choreographer.FrameCal
     init {
         setWillNotDraw(false)
         applyThemeColors()
+    }
+
+    fun setActiveToolbarSlot(slot: Int) {
+        if (activeToolbarSlot != slot) {
+            activeToolbarSlot = slot
+            invalidate()
+        }
     }
 
     fun refreshGlassPreferences() {
@@ -132,22 +159,28 @@ class CandidateBarView(context: Context) : View(context), Choreographer.FrameCal
             actionBgPaint.color = Color.argb((bgAlpha + 22).coerceAtMost(210), 20, 25, 38)
             topRimPaint.color = Color.argb(128, 255, 255, 255)
             dividerPaint.color = Color.argb(46, 255, 255, 255)
+            toolbarPillPaint.color = Color.argb(56, 255, 255, 255)
+            toolbarActivePillPaint.color = Color.argb(168, 38, 124, 255)
+            toolbarPillStrokePaint.color = Color.argb(66, 255, 255, 255)
+            toolbarIconPaint.color = Color.argb(235, 232, 240, 252)
             actionIconPaint.color = Color.argb(232, 214, 224, 242)
             pinyinPaint.color = Color.argb(225, 125, 200, 255)
             candPaint.color = Color.argb(242, 242, 246, 252)
             topCandPaint.color = Color.WHITE
-            idlePaint.color = Color.argb(165, 210, 220, 236)
         } else {
             val bgAlpha = (64 + tint * 130).roundToInt().coerceIn(55, 205)
             bgPaint.color = Color.argb(bgAlpha, 232, 238, 248)
             actionBgPaint.color = Color.argb((bgAlpha + 18).coerceAtMost(220), 224, 232, 244)
             topRimPaint.color = Color.argb(220, 255, 255, 255)
             dividerPaint.color = Color.argb(35, 15, 23, 42)
+            toolbarPillPaint.color = Color.argb(135, 255, 255, 255)
+            toolbarActivePillPaint.color = Color.argb(190, 28, 114, 245)
+            toolbarPillStrokePaint.color = Color.argb(150, 255, 255, 255)
+            toolbarIconPaint.color = Color.argb(232, 26, 34, 52)
             actionIconPaint.color = Color.argb(225, 36, 46, 66)
             pinyinPaint.color = Color.argb(235, 20, 96, 210)
             candPaint.color = Color.argb(240, 22, 28, 40)
             topCandPaint.color = Color.argb(252, 8, 12, 22)
-            idlePaint.color = Color.argb(165, 55, 68, 90)
         }
     }
 
@@ -166,6 +199,8 @@ class CandidateBarView(context: Context) : View(context), Choreographer.FrameCal
         measureCandidates()
         invalidate()
     }
+
+    private fun isIdleToolbarMode(): Boolean = composingDisplay.isEmpty() && candidates.isEmpty()
 
     private fun actionZoneWidth(): Float {
         if (candidates.isEmpty()) return 0f
@@ -218,10 +253,8 @@ class CandidateBarView(context: Context) : View(context), Choreographer.FrameCal
         canvas.clipPath(sheetPath)
         canvas.drawPath(sheetPath, bgPaint)
 
-        if (composingDisplay.isEmpty() && candidates.isEmpty()) {
-            val fm = idlePaint.fontMetrics
-            val cy = height * 0.5f - (fm.ascent + fm.descent) * 0.5f
-            canvas.drawText("LiquidIME  ·  全量离线词库  ·  0 联网权限", 18f * density, cy, idlePaint)
+        if (isIdleToolbarMode()) {
+            drawIdleToolbar(canvas)
         } else {
             val actionW = actionZoneWidth()
             val clipRight = (width - actionW).coerceAtLeast(0f)
@@ -272,6 +305,36 @@ class CandidateBarView(context: Context) : View(context), Choreographer.FrameCal
         }
     }
 
+    private fun drawIdleToolbar(canvas: Canvas) {
+        val count = TOOLBAR_ICONS.size
+        val sidePad = 10f * density
+        val usableW = (width - sidePad * 2f).coerceAtLeast(1f)
+        val slotW = usableW / count
+        val pillRadius = 15f * density
+        val pillHalfH = 15f * density
+        val cy = height * 0.52f
+        val fm = toolbarIconPaint.fontMetrics
+        val textY = cy - (fm.ascent + fm.descent) * 0.5f
+        val savedColor = toolbarIconPaint.color
+
+        for (i in 0 until count) {
+            val cx = sidePad + slotW * (i + 0.5f)
+            val pillHalfW = minOf(slotW * 0.40f, 22f * density)
+            pillRect.set(cx - pillHalfW, cy - pillHalfH, cx + pillHalfW, cy + pillHalfH)
+            val isActive = i == activeToolbarSlot
+            canvas.drawRoundRect(
+                pillRect,
+                pillRadius,
+                pillRadius,
+                if (isActive) toolbarActivePillPaint else toolbarPillPaint
+            )
+            canvas.drawRoundRect(pillRect, pillRadius, pillRadius, toolbarPillStrokePaint)
+            toolbarIconPaint.color = if (isActive) Color.WHITE else savedColor
+            canvas.drawText(TOOLBAR_ICONS[i], cx, textY, toolbarIconPaint)
+        }
+        toolbarIconPaint.color = savedColor
+    }
+
     private fun updateShaderUniforms(alpha: Float) {
         val cy = if (composingDisplay.isNotEmpty()) height * 0.66f else height * 0.52f
         lensShader.setFloatUniform("uResolution", width.toFloat(), height.toFloat())
@@ -300,6 +363,22 @@ class CandidateBarView(context: Context) : View(context), Choreographer.FrameCal
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (isIdleToolbarMode()) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> return true
+                MotionEvent.ACTION_UP -> {
+                    val sidePad = 10f * density
+                    val usableW = (width - sidePad * 2f).coerceAtLeast(1f)
+                    val slot = (((event.x - sidePad) / usableW) * TOOLBAR_ACTIONS.size)
+                        .toInt()
+                        .coerceIn(0, TOOLBAR_ACTIONS.lastIndex)
+                    listener?.onToolbarAction(TOOLBAR_ACTIONS[slot])
+                    return true
+                }
+            }
+            return true
+        }
+
         if (candidates.isEmpty()) return false
         val actionW = actionZoneWidth()
         val actionLeft = width - actionW
@@ -420,5 +499,17 @@ class CandidateBarView(context: Context) : View(context), Choreographer.FrameCal
         } else {
             frameLoopRunning = false
         }
+    }
+
+    companion object {
+        private val TOOLBAR_ICONS = arrayOf("❖", "☺", "⎘", "⇄", "◧", "⌄")
+        private val TOOLBAR_ACTIONS = arrayOf(
+            ToolbarAction.TOOLS,
+            ToolbarAction.EMOJI,
+            ToolbarAction.CLIPBOARD,
+            ToolbarAction.EDIT_PAD,
+            ToolbarAction.ONE_HAND,
+            ToolbarAction.HIDE_KEYBOARD
+        )
     }
 }
